@@ -1,0 +1,57 @@
+# ---- app files so the home-screen icon opens the dashboard as an app
+def write_app_files(out_dir=OUT_DIR):
+    import struct, zlib
+    page = os.path.join(out_dir, "dashboard.html")
+    if not os.path.exists(page):
+        return
+
+    def png(n):
+        bars = [(0.18, 0.40), (0.41, 0.58), (0.64, 0.76)]
+        bw = n * 0.18
+        rows = []
+        for y in range(n):
+            row = bytearray([0])
+            for x in range(n):
+                c = (11, 13, 16)
+                for x0, hf in bars:
+                    if n * x0 <= x < n * x0 + bw and n * (0.80 - hf) <= y < n * 0.80:
+                        c = (52, 194, 122)
+                row += bytes(c)
+            rows.append(bytes(row))
+
+        def chunk(t, d):
+            return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", n, n, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(b"".join(rows), 9)) + chunk(b"IEND", b""))
+
+    for n in (192, 512):
+        with open(os.path.join(out_dir, f"icon-{n}.png"), "wb") as f:
+            f.write(png(n))
+    manifest = {
+        "name": "US Strength", "short_name": "US Strength", "start_url": "./", "scope": "./",
+        "display": "standalone", "background_color": "#0b0d10", "theme_color": "#0b0d10",
+        "icons": [{"src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+                  {"src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"}],
+    }
+    with open(os.path.join(out_dir, "manifest.json"), "w") as f:
+        json.dump(manifest, f)
+    sw = ("self.addEventListener('install',e=>self.skipWaiting());"
+          "self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));"
+          "self.addEventListener('fetch',e=>{if(e.request.method!=='GET')return;"
+          "e.respondWith(fetch(e.request).then(r=>{const c=r.clone();caches.open('usrs').then(x=>x.put(e.request,c));return r})"
+          ".catch(()=>caches.match(e.request,{ignoreSearch:true}).then(r=>r||caches.match('./'))))});")
+    with open(os.path.join(out_dir, "sw.js"), "w") as f:
+        f.write(sw)
+    with open(page, encoding="utf-8") as f:
+        html = f.read()
+    if 'rel="manifest"' not in html:
+        html = html.replace("</head>", '<link rel="manifest" href="manifest.json"><link rel="icon" href="icon-192.png">'
+                            '<link rel="apple-touch-icon" href="icon-192.png"></head>', 1)
+        html = html.replace("</body>", "<script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js')</script></body>", 1)
+    with open(page, "w", encoding="utf-8") as f:
+        f.write(html)
+    print("App files written.")
+
+
+if __name__ == "__main__":
+    write_app_files()
