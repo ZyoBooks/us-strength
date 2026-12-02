@@ -1,0 +1,24 @@
+/* ---------- scans ---------- */
+function stockTable(list){
+  return `<table><tr><th>Ticker</th><th>RS</th><th>ΔRS</th><th>1D</th><th>3M</th><th>52wH</th></tr>`+list.slice(0,150).map(s=>
+   `<tr><td><b>${s.ticker}</b><div class="mut" style="font-size:11px">${(s.industry||s.sector||'').slice(0,28)}</div></td><td>${rsB(s.RS)}</td><td class="${pc(s.RS_change)}">${fmt(s.RS_change,0)}</td><td class="${pc(s['chg_1d_%'])}">${fmt(s['chg_1d_%'])}%</td><td class="${pc(s['ret_3m_%'])}">${fmt(s['ret_3m_%'])}%</td><td>${fmt(s['%_from_52w_high'])}%</td></tr>`).join('')+'</table>';
+}
+function showScan(i){
+  document.querySelectorAll('#scanchips .chip').forEach((b,j)=>b.classList.toggle('on',i===j));
+  const [n,d,f]=SCANS[i];let l=D.stocks.filter(s=>liquid(s)&&f(s));if(n==='RS rising')l.sort((a,b)=>b.RS_change-a.RS_change);
+  $('#scandesc').textContent=d+' · '+l.length+' stocks (min $5M daily volume)';$('#scantable').innerHTML=l.length?stockTable(l):'<div class="mut">No stocks today.</div>';
+}
+SCANS.forEach(([n,,f],i)=>{const b=el('button',{className:'chip'},`${n}<b>${D.stocks.filter(s=>liquid(s)&&f(s)).length}</b>`);b.onclick=()=>showScan(i);$('#scanchips').append(b)});
+showScan(0);
+
+/* ---------- stocks ---------- */
+function renderStk(){
+  const q=$('#q').value.trim().toLowerCase(),m=+$('#minrs').value;
+  const l=D.stocks.filter(s=>s.RS>=m&&(!q||[s.ticker,s.name,s.sector,s.industry].join(' ').toLowerCase().includes(q)));
+  $('#stklist').innerHTML='<div class="card"><div class="mut" style="margin-bottom:6px">'+l.length+' stocks</div><div class="tw">'+stockTable(l)+'</div></div>';
+}
+$('#q').oninput=renderStk;$('#minrs').onchange=renderStk;renderStk();
+</script></body></html>"""
+
+if __name__ == "__main__":
+    main()
