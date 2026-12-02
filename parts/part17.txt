@@ -1,0 +1,35 @@
+V4_JS_B = r"""
+/* ================= v4: leaders, demand, tight base ================= */
+var LIQ=s=>(s.avg_dollar_vol_M??0)>=5&&(s.price??0)>=5;
+var cTk={l:'Ticker',f:'ticker',h:tkc},cRS={l:'RS',f:'RS',h:r=>rsB(r.RS)},cSp={l:'RS 60D',f:'dRS20',h:r=>spark(r.spark),x:r=>''};
+var nc=(l,f,d=1)=>({l,f,h:r=>sg(typeof f==='function'?f(r):r[f],d)});
+var LDESC={Emerging:'RS up ≥15 pts in 20 days, RS ≥ 60, RS line rising vs SPY',Established:'RS ≥ 85 now and ≥ 80 twenty days ago',
+  Hidden:'RS line at a 63-day high while price is still ≥3% below its 63-day high (RS ≥ 70)',Fading:'RS was ≥ 85 in the last 63 days, now ≥15 pts lower and falling'};
+page('lead','RS Leaders');var ldK='Emerging';
+RENDER.lead=()=>{const climb=window.PGARG==='Climbers';window.PGARG=null;if(climb)ldK='Climbers';
+  const b=$('#lead-body');b.innerHTML='<div class="row" id="ldseg" style="margin:8px 0"></div><div class="note" id="lddesc"></div><div id="ldt" style="margin-top:8px"></div><p class="note"><b>RS Rating</b> = percentile rank (1–99) of 0.4·R3m + 0.2·R6m + 0.2·R9m + 0.2·R12m among all ranked stocks, recomputed point-in-time for each past day. <b>RS Line</b> = price ÷ SPY (a ratio, not a rank). <b>Accel</b> = (RS − RS 10d ago) − (RS 10d ago − RS 20d ago).</p>';
+  const K=['Emerging','Established','Hidden','Fading','Climbers','Accelerating'];
+  const draw=()=>{$('#ldseg').innerHTML='';K.forEach(k=>{const x=el('button',{className:'chip'+(k===ldK?' on':''),textContent:k});x.onclick=()=>{ldK=k;draw()};$('#ldseg').append(x)});
+    let rows=D.stocks.filter(LIQ),sort=1;
+    if(K.slice(0,4).includes(ldK)){rows=rows.filter(s=>s.leader===ldK);$('#lddesc').textContent=LDESC[ldK]}
+    else if(ldK==='Climbers'){rows=rows.filter(s=>s.dRS20!=null).sort((a,b)=>b.dRS20-a.dRS20).slice(0,200);sort=4;$('#lddesc').textContent='Biggest 20-day RS rating gains'}
+    else{rows=rows.filter(s=>s.rs_accel!=null&&s.dRS10>0).sort((a,b)=>b.rs_accel-a.rs_accel).slice(0,200);sort=5;$('#lddesc').textContent='RS rising and accelerating (ranked by Accel)'}
+    table('#ldt','lead',[cTk,cRS,cSp,nc('Δ5D','dRS5',0),nc('Δ20D','dRS20',0),nc('Accel','rs_accel',0),{l:'RL NH',f:r=>(r.rl_nh252?'252':r.rl_nh63?'63':r.rl_nh20?'20':''),h:r=>r.rl_nh252?'252':r.rl_nh63?'63':r.rl_nh20?'20':''},
+      nc('vsSPY 1M','rsl_spy_1m'),nc('vsQQQ 1M','rsl_qqq_1m'),nc('vsInd 1M','rs_vs_industry_1m'),nc('vsSec 1M','rs_vs_sector_1m'),{l:'RS 63d',f:'RS_63d'},{l:'RS 252d',f:'RS_252d'}],rows,{sort,name:'rs_'+ldK})};
+  draw()};
+page('dem','Demand Radar');
+RENDER.dem=()=>{const rows=D.stocks.filter(LIQ).map(s=>Object.assign(s,{_d:dScore(s)}));
+  $('#dem-body').innerHTML='<div class="row" id="dmseg" style="margin:8px 0"></div><div id="dmt"></div><p class="note"><b>Demand Score (0–100)</b> = weighted average of percentile ranks: RVOL20, up/down volume (50D), avg close location (10D), RS on SPY down days (≤−1%, 63D), 10-day max volume vs 1-year max, 5-day range expansion. Weights now: '+SET.w.join(' / ')+' (change in Settings). <b>Experimental screening score — not a probability of winning.</b> HVE = highest volume in the available ~3-year history (true all-time history not available). HV1 = highest in 1 year. HVIPO only when listing date falls inside the data window. HVLE needs earnings dates: N/A.</p>';
+  let k='All';const F={All:s=>true,'HVE / HV1':s=>s.hv1||s.hve,'Unusual vol':s=>s.rvol20>=2,'Gap ≥3%':s=>s.gap_pct>=3,'Strong close':s=>s.clv>=0.8&&s.range_exp>=1.5};
+  const draw=()=>{$('#dmseg').innerHTML='';Object.keys(F).forEach(n=>{const x=el('button',{className:'chip'+(n===k?' on':''),textContent:n});x.onclick=()=>{k=n;draw()};$('#dmseg').append(x)});
+    table('#dmt','dem',[cTk,{l:'Demand',f:'_d',h:r=>`<b>${r._d}</b>`},{l:'HV',f:r=>r.hvipo?'HVIPO':r.hve?'HVE*':r.hv1?'HV1':'',h:r=>r.hvipo?'HVIPO':r.hve?'HVE*':r.hv1?'HV1':''},
+      {l:'RVOL20',f:'rvol20'},{l:'RVOL50',f:'rvol50'},{l:'U/D vol',f:'ud_vol50'},{l:'CLV',f:'clv'},nc('Gap%','gap_pct'),{l:'Rng×',f:'range_exp'},nc('DnDay RS','ddrs',2),{l:'Retained%',f:'ep_since',h:r=>r.ep_since==null?'–':sg(r.ep_since)},
+      {l:'HH/HL',f:'hh_hl'},{l:'ADV $M',f:'adv20'},cRS],rows.filter(F[k]),{sort:1,name:'demand'})};draw()};
+page('tight','Tight Base Scanner');
+RENDER.tight=()=>{const F={All:s=>s.tight>=70,'Bull Flag':s=>s.bull_flag,Triangle:s=>s.triangle,VCP:s=>s.vcp,'Tight Shelf':s=>s.tight_shelf,'High Tight Flag':s=>s.htf,'Inside Day':s=>s.inside_day,NR4:s=>s.nr4,NR7:s=>s.nr7};
+  $('#tight-body').innerHTML='<div class="row" id="tgseg" style="margin:8px 0"></div><label class="mut" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="tgm"> Momentum filter (Settings)</label><div id="tgt" style="margin-top:8px"></div><p class="note"><b>All patterns are formula-based Candidates, not confirmed chart patterns.</b> Tightness Score = average percentile of: 5D/20D range ratio (lower better), ADR5/ADR20, Vol5/Vol20, Bollinger width percentile (1y), closeness to 20D high. Bull Flag = 20D gain ≥25% in last 60D, ≤15% off high, range & volume contracting. Triangle = lower highs + higher lows (10D vs prior 10D). HTF = ≥90% run within ~8 weeks, holding ≥75% of high.</p>';
+  let k='All';const draw=()=>{$('#tgseg').innerHTML='';Object.keys(F).forEach(n=>{const x=el('button',{className:'chip'+(n===k?' on':''),textContent:n});x.onclick=()=>{k=n;draw()};$('#tgseg').append(x)});
+    const m=$('#tgm').checked;table('#tgt','tight',[cTk,{l:'Tight',f:'tight',h:r=>`<b>${r.tight??'–'}</b>`},{l:'3D%',f:'rg3'},{l:'5D%',f:'rg5'},{l:'10D%',f:'rg10'},{l:'20D%',f:'rg20'},{l:'3/10',f:'rg3_10',h:r=>fmt(r.rg3_10,2,false)},{l:'5/20',f:'rg5_20',h:r=>fmt(r.rg5_20,2,false)},
+      {l:'ADR5/20',f:'adr5_20',h:r=>fmt(r.adr5_20,2,false)},{l:'V5/20',f:'v5_20',h:r=>fmt(r.v5_20,2,false)},{l:'Body%',f:'body5'},{l:'BBW%ile',f:'bbw_pct'},nc('fr 20D Hi','d_hi20'),nc('vs EMA10','d_ema10'),nc('vs EMA20','d_ema20'),{l:'Power',f:'power_move'},{l:'ADR20',f:'adr20'},cRS],
+      D.stocks.filter(s=>LIQ(s)&&F[k](s)&&(!m||momOK(s))),{sort:1,name:'tight_'+k})};$('#tgm').onchange=draw;draw()};
+"""
