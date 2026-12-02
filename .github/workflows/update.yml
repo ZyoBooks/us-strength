@@ -19,17 +19,19 @@ jobs:
       - run: pip install yfinance pandas numpy lxml requests
       - name: Assemble script in numeric order
         run: for i in $(seq 1 40); do f=parts/part$i.txt; if [ -f "$f" ]; then cat "$f"; fi; done > us_rs_scanner.py
-      - run: python us_rs_scanner.py
+      - id: scan
+        run: python us_rs_scanner.py
       - run: cp scanner_output/dashboard.html scanner_output/index.html
-      - name: Save research database (daily snapshots)
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add research || true
-          git commit -m "Research snapshot $(date -u +%F)" || echo "no new signals"
-          git push || echo "push failed"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: { path: scanner_output }
       - id: deploy
         uses: actions/deploy-pages@v4
+      - name: Save research database (after publishing)
+        if: ${{ !cancelled() && steps.scan.outcome == 'success' }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add research || true
+          git commit -m "Research snapshot $(date -u +%F)" || echo "no new data"
+          git push || echo "push failed"
