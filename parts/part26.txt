@@ -1,0 +1,223 @@
+# ================================================================== v6: ZyoBooks Contextual Edge Score
+# Research Hypothesis Version 1.0 - a quality checklist turned into points. NOT a probability of success,
+# NOT a buy signal, NOT a proven edge. Every sub-score is a disclosed formula on real data; missing data is
+# never scored as zero (it lowers Data Coverage instead and the score is marked Provisional).
+EDGE_VERSION = "1.0"
+SCORE_DIR = os.path.join(RESEARCH_DIR, "scores")
+EDGE_COMPLETE = 0.85            # coverage needed for a "complete" score
+FUND_VER = "6"                  # fundamentals rows written before v6 lack EPS/revenue history -> refreshed first
+EDGE_CATS = [["L", "Leadership & Momentum"], ["F", "Fundamental Catalyst"], ["D", "Demand Footprints"],
+             ["S", "Setup Quality"], ["T", "Tradability"]]
+EDGE_GRADES = [[90, "A+"], [80, "A"], [70, "B+"], [60, "B"], [50, "C"], [0, "D"]]
+# key, category, label, default points, formula (fixed in v1.0), manual assessment allowed
+EDGE_ITEMS = [
+    ["rs", "L", "RS Rating", 8, "RS ≤ 50 → 0, rising linearly to full points at RS ≥ 90.", 0],
+    ["acc", "L", "RS Acceleration", 5, "60%: RS rating change over 20 sessions, 0 → 0 and ≥ +15 → full. 40%: RS line (price ÷ SPY) at a 63-session high.", 0],
+    ["grp", "L", "Industry / Theme Strength", 5, "Median RS of the strongest theme or industry the stock belongs to (≥ 3 liquid members): ≤ 50 → 0, ≥ 90 → full. Not in any such group → missing data.", 0],
+    ["pm", "L", "Prior Power Move", 4, "Largest 20-session gain within the last 60 sessions: ≤ 10% → 0, ≥ 50% → full.", 0],
+    ["hi52", "L", "Distance from 52-Week High", 3, "Within 10% of the 52-week high → full, 25% or more below → 0, linear between.", 0],
+    ["rev", "F", "Revenue Growth & Acceleration", 4, "Half: latest quarter revenue vs the same quarter a year earlier, 0% → 0, ≥ 25% → full. Half: that growth is faster than the previous quarter's year-over-year growth. Needs 5 / 6 quarters of reported revenue (Yahoo); missing halves lower coverage.", 1],
+    ["eps", "F", "Earnings Growth & Acceleration", 4, "Same as revenue, using reported diluted EPS per quarter. A loss turning into a profit counts as full growth; loss → loss counts 0.", 1],
+    ["surp", "F", "Earnings Surprise", 3, "Last reported quarter: (reported EPS − consensus estimate) ÷ |estimate|. ≤ 0% → 0, ≥ +10% → full.", 1],
+    ["guid", "F", "Raised Guidance", 3, "Only a headline keyword match in the last 30 days (\"raises guidance / outlook / forecast\") → full, marked Candidate. No match is NOT treated as a fail (headlines are incomplete): it stays missing unless you assess it manually.", 1],
+    ["game", "F", "Game-Changing Catalyst", 4, "Only a headline keyword match in the last 30 days (FDA approval / clearance, major contract win) → full, marked Candidate. Otherwise missing until you assess it manually (new product, new market, regulation, etc.).", 1],
+    ["early", "F", "Early Growth Cycle", 2, "Half: listed ≤ 3 years → full, 6+ years → 0. Half: the current run of quarters with EPS growth ≥ 25% is 1–3 quarters long (just started) → full; 4+ (mature) or 0 → 0.", 1],
+    ["hv", "D", "HVE / HV1 / HVIPO", 5, "In the last 5 sessions: HVE (highest volume in the ~3-year download) or HVIPO → full; HV1 (highest in 1 year) → 70%; none → 0.", 0],
+    ["uvol", "D", "Unusual Volume", 4, "Highest up-day volume of the last 10 sessions ÷ that day's prior 50-day average: ≤ 1.5× → 0, ≥ 3× → full.", 0],
+    ["rx", "D", "Range Expansion", 3, "Largest up-day range (high − low) of the last 10 sessions ÷ the prior 20-day average range: ≤ 1.2× → 0, ≥ 2.2× → full.", 0],
+    ["clv", "D", "Strong Close", 2, "Average close location over 10 sessions, (close − low) ÷ (high − low): ≤ 0.40 → 0, ≥ 0.70 → full.", 0],
+    ["keep", "D", "Gain Retention", 3, "Biggest one-day gain of the last 20 sessions (must be ≥ 3%): share of that day's gain still held today, 0% → 0, 100% → full. No ≥ 3% day → 0.", 0],
+    ["res", "D", "Resilience in Market Weakness", 3, "Average (stock − SPY) return on SPY down days (≤ −1%) over 63 sessions: ≤ −0.5% → 0, ≥ +1.0% → full. Fewer than 3 such days → missing.", 0],
+    ["ctr", "S", "Price Contraction (3–5 days)", 5, "5-session high-low range in ADR units (range % ÷ ADR20 %): ≥ 4 ADR → 0, ≤ 1.5 ADR → full.", 0],
+    ["pat", "S", "VCP / Flag / Triangle", 5, "Any automated pattern Candidate (VCP, bull flag, triangle, high tight flag, tight shelf, Darvas box) → full, else 0. Automated patterns are Candidates only: assess manually if you disagree.", 1],
+    ["dry", "S", "Volume Dry-up", 5, "5-day average volume ÷ 50-day average: ≥ 0.9 → 0, ≤ 0.5 → full.", 0],
+    ["hl", "S", "Higher Lows", 3, "Lows of three 5-session blocks (sessions 15–11, 10–6, 5–1 ago): each higher low = half.", 0],
+    ["ema", "S", "EMA10 / EMA20 Proximity", 3, "Distance to the nearer of EMA10/EMA20 in ADR units: ≤ 1 ADR → full, ≥ 3 ADR → 0. More than 1 ADR below EMA20 → 0.", 0],
+    ["piv", "S", "Pivot Proximity & Not Extended", 4, "Half: within 3% of the 20-session high → full, 12% below → 0. Half: distance above SMA50 in ADR units ≤ 4 → full, ≥ 8 → 0.", 0],
+    ["adr", "T", "ADR", 4, "ADR20: ≤ 2% → 0, ≥ 4.5% → full.", 0],
+    ["dvol", "T", "Average $ Volume", 4, "20-day average dollar volume: ≤ $5M → 0, ≥ $50M → full (log scale).", 0],
+    ["flt", "T", "Float", 2, "Float shares: ≤ 100M → full, ≥ 500M → 0, linear between. Unknown float → missing.", 0],
+]
+EDGE_KEYS = [x[0] for x in EDGE_ITEMS]
+EDGE_W = np.array([x[3] for x in EDGE_ITEMS], float)
+EDGE_CAT_OF = np.array([x[1] for x in EDGE_ITEMS])
+FUND_COLS.extend(["eps_hist", "rev_hist", "surprise", "ipo_date"])
+
+
+# ------------------------------------------------------------------ fundamentals v6 (one pass per stock)
+def _hist_str(pairs):
+    return ";".join(f"{d}:{v:.6g}" for d, v in pairs if v == v)
+
+
+def _fund_one(t):
+    """Float, shares, market cap, earnings dates, plus (v6) reported EPS / revenue history, last surprise and
+    listing date. Missing values stay empty (shown as N/A / missing data, never as zero)."""
+    import yfinance as yf
+    r = {"ticker": t, "fv": FUND_VER}
+    tk = yf.Ticker(t)
+    ok = False
+    today = _ny_today()
+    try:
+        info = tk.get_info() or {}
+        r["float_shares"] = info.get("floatShares")
+        r["shares_out"] = info.get("sharesOutstanding")
+        r["market_cap"] = info.get("marketCap")
+        ft = info.get("firstTradeDateEpochUtc") or (info.get("firstTradeDateMilliseconds") or 0) / 1000 or None
+        if ft:
+            r["ipo_date"] = dt.datetime.utcfromtimestamp(float(ft)).strftime("%Y-%m-%d")
+        ok = any(r.get(k) is not None for k in ["float_shares", "shares_out", "market_cap"])
+    except Exception:
+        pass
+    try:
+        ed = tk.get_earnings_dates(limit=16)
+        if ed is not None and len(ed):
+            ed = ed.copy()
+            idx = pd.to_datetime(ed.index)
+            if idx.tz is not None:
+                idx = idx.tz_localize(None)
+            ed.index = idx.normalize()
+            ds = sorted(set(ed.index))
+            past = [d for d in ds if d <= today]
+            fut = [d for d in ds if d > today]
+            if past:
+                r["last_earn"] = past[-1].strftime("%Y-%m-%d")
+            if fut:
+                r["next_earn"] = fut[0].strftime("%Y-%m-%d")
+            col = lambda *ws: next((x for x in ed.columns if all(w in str(x).lower() for w in ws)), None)
+            rep, est, sur = col("reported"), col("estimate"), col("surprise")
+            if rep is not None:
+                x = ed[ed.index <= today].sort_index()
+                x = x[pd.to_numeric(x[rep], errors="coerce").notna()]
+                x = x[~x.index.duplicated(keep="last")]
+                r["eps_hist"] = _hist_str([(d.strftime("%Y-%m-%d"), float(e)) for d, e in pd.to_numeric(x[rep]).items()])
+                if len(x):
+                    last = x.iloc[-1]
+                    s = pd.to_numeric(last.get(sur), errors="coerce") if sur is not None else np.nan
+                    if s != s and est is not None:
+                        e0, r0 = pd.to_numeric(last.get(est), errors="coerce"), float(last[rep])
+                        if e0 == e0 and e0 != 0:
+                            s = (r0 - e0) / abs(e0) * 100
+                    if s == s:
+                        r["surprise"] = round(float(s), 2)
+            ok = True
+    except Exception:
+        pass
+    if not r.get("next_earn"):
+        try:
+            cal = tk.calendar or {}
+            fut = [pd.Timestamp(d) for d in (cal.get("Earnings Date") or []) if pd.Timestamp(d) > today]
+            if fut:
+                r["next_earn"] = min(fut).strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    try:
+        q = tk.quarterly_income_stmt
+        if q is not None and len(q) and "Total Revenue" in q.index:
+            rv = pd.to_numeric(q.loc["Total Revenue"], errors="coerce").dropna()
+            rv.index = pd.to_datetime(rv.index)
+            rv = rv[rv.index <= today].sort_index()
+            r["rev_hist"] = _hist_str([(d.strftime("%Y-%m-%d"), float(x)) for d, x in rv.items()])
+    except Exception:
+        pass
+    if ok:
+        r["updated"] = today.strftime("%Y-%m-%d")
+    return r
+
+
+_v5_refresh_fundamentals = refresh_fundamentals
+
+
+def refresh_fundamentals(tickers):
+    """Rows written before v6 have no EPS/revenue history: mark them due so they are refreshed first."""
+    try:
+        if os.path.exists(FUND_FILE):
+            f = pd.read_csv(FUND_FILE, dtype=str)
+            old = f["fv"].fillna("") != FUND_VER if "fv" in f else pd.Series(True, index=f.index)
+            if old.any():
+                f.loc[old, "updated"] = ""
+                f.to_csv(FUND_FILE, index=False)
+                print(f"Fundamentals: {int(old.sum())} rows queued for the v6 refresh (EPS / revenue history)")
+    except Exception as e:
+        print("fund v6 queue skipped:", repr(e))
+    return _v5_refresh_fundamentals(tickers)
+
+
+_v5_add_fundamentals = add_fundamentals
+
+
+def add_fundamentals(df, c, v):
+    df = _v5_add_fundamentals(df, c, v)
+    if _IS_DEMO or not os.path.exists(FUND_FILE):
+        return df
+    f = pd.read_csv(FUND_FILE, dtype=str).drop_duplicates("ticker").set_index("ticker")
+    for k in ["eps_hist", "rev_hist", "surprise", "ipo_date"]:
+        if k in f:
+            m = f[k].dropna()
+            m = m[m != ""]
+            df[k] = df.ticker.map(m)
+    if "surprise" in df:
+        df["surprise"] = pd.to_numeric(df["surprise"], errors="coerce")
+    return df
+
+
+# ------------------------------------------------------------------ growth helpers (reported quarters only)
+def _parse_hist(s):
+    if not isinstance(s, str) or not s:
+        return []
+    out = []
+    for p in s.split(";"):
+        try:
+            d, x = p.split(":")
+            out.append((pd.Timestamp(d), float(x)))
+        except Exception:
+            pass
+    return sorted(out)
+
+
+def _yoy(hist, back=0):
+    """YoY growth % of the quarter `back` reports before the latest vs the report 4 before it.
+    The two reports must be 300-430 days apart (no missing quarter). Returns (growth, turned_profitable)."""
+    n = len(hist)
+    i, j = n - 1 - back, n - 5 - back
+    if j < 0:
+        return None
+    (d1, a), (d0, b) = hist[i], hist[j]
+    if not 300 <= (d1 - d0).days <= 430:
+        return None
+    if b > 0:
+        return (a / b - 1) * 100
+    if a > 0:
+        return 100.0        # loss -> profit: counted as full growth
+    return -100.0           # loss -> loss: no growth
+
+
+def _fund_inputs(st, asof):
+    """Fundamental raw inputs per stock (live builds only). Returns DataFrame indexed by ticker."""
+    rows = {}
+    cols = st.columns
+    for t in st.index:
+        s = st.loc[t]
+        eps = _parse_hist(s.get("eps_hist")) if "eps_hist" in cols else []
+        rev = _parse_hist(s.get("rev_hist")) if "rev_hist" in cols else []
+        g = {"eg0": _yoy(eps, 0), "eg1": _yoy(eps, 1), "rg0": _yoy(rev, 0), "rg1": _yoy(rev, 1)}
+        ys = [_yoy(eps, b) for b in range(0, 6)]
+        run, known = 0, False
+        for y in ys:
+            if y is None:
+                break
+            if y >= 25:
+                run += 1
+                if run >= 4:
+                    known = True
+                    break
+            else:
+                known = True
+                break
+        if ys[0] is None or not known:
+            run = None
+        g["run"] = run
+        ipo = s.get("ipo_date") if "ipo_date" in cols else None
+        g["age"] = round((pd.Timestamp(asof) - pd.Timestamp(ipo)).days / 365.25, 1) if isinstance(ipo, str) and ipo else None
+        g["surp"] = s.get("surprise") if "surprise" in cols else None
+        rows[t] = g
+    return pd.DataFrame.from_dict(rows, orient="index")
