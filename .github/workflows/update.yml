@@ -1,0 +1,26 @@
+name: Update dashboard
+on:
+  schedule:
+    - cron: "30 22 * * 1-5"   # 05:30 Bangkok time, Tue-Sat (after US close)
+  workflow_dispatch: {}
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency: { group: pages, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: "${{ steps.deploy.outputs.page_url }}" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install yfinance pandas numpy lxml requests
+      - run: python us_rs_scanner.py
+      - run: cp scanner_output/dashboard.html scanner_output/index.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with: { path: scanner_output }
+      - id: deploy
+        uses: actions/deploy-pages@v4
