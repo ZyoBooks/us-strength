@@ -263,9 +263,3 @@ def build(u, o, h, l, c, v, themes, demo):
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(html)
     return df, gdf, path
-
-
-# ================================================================== run
-if __name__ == "__main__":
-    main()
-    write_app_files()
