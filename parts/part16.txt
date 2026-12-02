@@ -1,0 +1,26 @@
+V4_JS_A2 = r"""
+/* ---- pages & menu ---- */
+var RENDER={};
+function page(id,title){const s=el('section',{className:'page',id:'pg-'+id});s.innerHTML=`<button class="back" onclick="openPg('more')">← Menu</button><div class="card"><h2>${title}</h2><div id="${id}-body"></div></div>`;$('nav').before(s);return s}
+function openPg(p){document.querySelectorAll('.page').forEach(x=>x.classList.toggle('on',x.id==='pg-'+p));document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x.dataset.p==='more'));scrollTo(0,0);if(RENDER[p])RENDER[p]()}
+(function(){const b=el('button',{textContent:'More'});b.dataset.p='more';b.onclick=()=>openPg('more');$('nav').append(b);
+  const s=el('section',{className:'page',id:'pg-more'});$('nav').before(s);
+  const M=[['mkt','Market Overview','Regime · breadth'],['grp:Sectors','Sector Rotation','Ranks · breadth'],['grp:Industries','Industry Rotation','Ranks · breadth'],['grp:Themes','Theme Rotation','Themes · edit'],
+    ['lead:Leaders','RS Leaders','4 leader types'],['lead:Climbers','RS Climbers','RS acceleration'],['dem','Demand Radar','HVE · HV1 · volume'],['tight','Tight Base Scanner','Contraction'],
+    ['ep','EP Watchlist','Episodic pivots'],['res','Follow-through & Research','Signal study'],['wl','My Watchlist','Starred stocks'],['set','Settings','Filters · weights']];
+  s.innerHTML='<div class="card"><h2>Menu</h2><div class="mgrid" style="margin-top:10px">'+M.map(([k,t,d])=>`<button class="mbtn" data-m="${k}">${t}<small>${d}</small></button>`).join('')+'</div></div>';
+  s.querySelectorAll('[data-m]').forEach(x=>x.onclick=()=>{const [p,a]=x.dataset.m.split(':');if(p==='ep'){go('scan');showScan(SCANS.findIndex(z=>z[0]==='Episodic pivots'));return}if(a)window.PGARG=a;openPg(p)})})();
+/* ---- regime banner + market page ---- */
+var Q=(D.regime||[]).find(r=>r.etf==='QQQ');
+(function(){const age=(Date.now()-new Date(D.meta.asof_iso+'T21:00:00Z'))/864e5;let h='';
+  if(Q)h+=`<div class="banner ${Q.state}" onclick="openPg('mkt')"><b>QQQ ${Q.state}</b> · ${Q.state==='GREEN'?'OK to open new longs':'WATCHLIST ONLY for new longs'} · tap for market</div>`;
+  if(age>4)h+=`<div class="banner RED" style="margin-top:8px">⚠ Data is ${Math.floor(age)} days old (last close ${D.asof}). The daily update may have failed.</div>`;
+  $('#pg-home').insertAdjacentHTML('afterbegin','<div style="margin-top:4px">'+h+'</div>')})();
+page('mkt','Market Overview');
+RENDER.mkt=()=>{const B=D.breadth||{};let h=Q?`<div class="banner ${Q.state}" style="margin:8px 0">${Q.state==='GREEN'?'QQQ GREEN — new long entries allowed':'QQQ '+Q.state+' — WATCHLIST ONLY for new longs. Scanning continues.'}</div>`:'';
+  h+=`<table><tr><th>ETF</th><th>State</th><th>Price</th><th>1D</th><th>10>20</th><th>Slope 10/20</th><th>vs 50D</th></tr>`+(D.regime||[]).map(r=>`<tr><td><b>${r.etf}</b></td><td><span class="st ${r.state}">${r.state}</span></td><td>${r.price.toFixed(2)}</td><td>${sg(r.chg)}%</td><td>${r.sma10>r.sma20?'✓':'✗'}</td><td>${r.up10?'↑':'↓'} / ${r.up20?'↑':'↓'}</td><td>${sg(r.d50)}%</td></tr>`).join('')+'</table>';
+  h+=`<h3 style="margin:16px 0 8px">Breadth · ${B.n} stocks</h3><div class="kv"><div>Above SMA20<b>${fmt(B.a20,0,false)}%</b></div><div>Above SMA50<b>${fmt(B.a50,0,false)}%</b></div><div>Above SMA200<b>${fmt(B.a200,0,false)}%</b></div>
+  <div>52W highs<b class="up">${B.nh}</b></div><div>52W lows<b class="dn">${B.nl}</b></div><div>Adv / Dec<b>${B.adv} / ${B.dec}</b></div><div>Up ≥4%<b class="up">${B.up4}</b></div><div>Down ≥4%<b class="dn">${B.dn4}</b></div></div>`;
+  h+=`<p class="note" style="margin-top:14px"><b>Regime rule (QQQ):</b> GREEN = SMA10 &gt; SMA20 and both rising (vs 5 sessions ago). RED = SMA10 &lt; SMA20 and SMA10 falling. YELLOW = anything else.<br><b>Data:</b> ${D.meta.source}. Universe: ${D.meta.universe}. ${D.meta.n_ranked} of ${D.meta.n_listed} symbols ranked (others lacked 1 year of history). Last close ${D.asof}; built ${D.meta.generated}.</p>`;
+  $('#mkt-body').innerHTML=h};
+"""
