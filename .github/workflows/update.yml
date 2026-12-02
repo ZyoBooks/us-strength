@@ -1,13 +1,13 @@
 name: Update dashboard
 on:
   schedule:
-    - cron: "30 22 * * 1-5"   # 05:30 Bangkok time, Tue-Sat (after US close)
+    - cron: "30 22 * * 1-5"
   workflow_dispatch: {}
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
-concurrency: { group: pages, cancel-in-progress: true }
+concurrency: { group: pages, cancel-in-progress: false }
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,9 +17,17 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install yfinance pandas numpy lxml requests
-      - run: cat parts/part*.txt > us_rs_scanner.py
+      - name: Assemble script in numeric order
+        run: for i in $(seq 1 40); do f=parts/part$i.txt; if [ -f "$f" ]; then cat "$f"; fi; done > us_rs_scanner.py
       - run: python us_rs_scanner.py
       - run: cp scanner_output/dashboard.html scanner_output/index.html
+      - name: Save research database (daily snapshots)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add research || true
+          git commit -m "Research snapshot $(date -u +%F)" || echo "no new signals"
+          git push || echo "push failed"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with: { path: scanner_output }
