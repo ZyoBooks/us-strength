@@ -21,9 +21,3 @@ def record_signals(df, asof, regime_state, themes):
             shutil.copy(SIG_FILE, os.path.join(tmp, "signals.csv"))
         RESEARCH_DIR, SIG_FILE = tmp, os.path.join(tmp, "signals.csv")
     return _v4_record_signals(df, asof, regime_state, themes)
-
-
-# ================================================================== run
-if __name__ == "__main__":
-    main()
-    write_app_files()
