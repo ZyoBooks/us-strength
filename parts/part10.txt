@@ -1,0 +1,81 @@
+# ================================================================== v4 engine (part 1): themes, data, per-stock metrics
+REGIME_ETFS = ["QQQ", "SPY", "SMH", "IWM", "MDY"]
+PERIODS["20D"] = 20
+THEMES = {
+    "AI Chips": ["NVDA", "AMD", "AVGO", "MRVL", "ARM", "QCOM", "ALAB", "CRDO", "MPWR", "INTC"],
+    "AI Memory & Storage": ["MU", "WDC", "STX", "SNDK", "NTAP"],
+    "Photonics & Optical": ["COHR", "LITE", "CIEN", "FN", "AAOI", "IPGP"],
+    "Semiconductor Equipment": ["AMAT", "LRCX", "KLAC", "ASML", "TER", "ONTO", "ENTG", "AMKR", "NVMI", "ACMR"],
+    "AI Power & Grid": ["VRT", "ETN", "GEV", "PWR", "CEG", "VST", "TLN", "NRG", "POWL"],
+    "Data Center Cooling": ["VRT", "MOD", "JCI", "TT", "CARR", "AAON", "NVT"],
+    "Data Center Infrastructure": ["EQIX", "DLR", "ANET", "DELL", "SMCI", "HPE", "CRWV", "NBIS", "CLS", "ORCL"],
+    "Nuclear & SMR": ["CCJ", "OKLO", "SMR", "NNE", "LEU", "BWXT", "UEC", "CEG"],
+    "Natural Gas & Turbines": ["GEV", "BE", "EQT", "AR", "EXE", "RRC", "CTRA", "KMI", "WMB", "LNG"],
+    "Cybersecurity": ["CRWD", "PANW", "ZS", "FTNT", "NET", "OKTA", "S", "QLYS", "TENB", "CYBR"],
+    "AI Agents": ["CRM", "NOW", "PLTR", "MSFT", "PATH", "AI", "SOUN", "BBAI"],
+    "Enterprise Software": ["MSFT", "ORCL", "SAP", "ADBE", "INTU", "WDAY", "SNOW", "MDB", "DDOG", "TEAM"],
+    "Workflow Automation": ["NOW", "PATH", "APPN", "PEGA", "MNDY", "ASAN", "TEAM", "HUBS"],
+    "AI Productivity Beneficiaries": ["META", "GOOGL", "AMZN", "CRM", "INTU", "UBER", "DUOL"],
+    "Quantum Computing": ["IONQ", "RGTI", "QBTS", "QUBT"],
+    "Space & Satellite": ["RKLB", "ASTS", "LUNR", "PL", "RDW", "FLY", "IRDM", "VSAT", "GSAT"],
+    "Robotics": ["TSLA", "ISRG", "SYM", "TER", "ROK", "SERV", "ZBRA", "PRCT"],
+    "Mortgage & Housing": ["RKT", "UWMC", "DHI", "LEN", "PHM", "NVR", "TOL", "KBH", "FNF"],
+    "Biotechnology": ["VRTX", "REGN", "AMGN", "GILD", "BIIB", "ALNY", "ARGX", "INSM", "MRNA", "BMRN"],
+    "Medical Devices": ["ISRG", "BSX", "SYK", "MDT", "ABT", "EW", "DXCM", "PODD", "GKOS", "TMDX"],
+    "Healthcare Services": ["UNH", "ELV", "CI", "HUM", "CVS", "CNC", "MOH", "HCA", "THC", "LH"],
+    "Transportation & Logistics": ["UPS", "FDX", "ODFL", "XPO", "SAIA", "CHRW", "EXPD", "JBHT", "KNX", "UNP"],
+    "Electrical Construction": ["PWR", "MTZ", "EME", "FIX", "IESC", "DY", "PRIM", "MYRG"],
+    "Insurance": ["PGR", "ALL", "TRV", "CB", "AIG", "HIG", "MET", "PRU", "ACGL", "KNSL"],
+    "Water Infrastructure": ["XYL", "AWK", "WTRG", "ECL", "PNR", "WTS", "MWA", "VMI", "BMI"],
+    "Critical Minerals": ["MP", "USAR", "ALB", "FCX", "SCCO", "TECK", "UAMY"],
+    "Drones & Defence Tech": ["PLTR", "AVAV", "KTOS"],
+    "GLP-1 & Obesity": ["LLY", "NVO", "VKTX", "HIMS", "AMGN"],
+    "Crypto & Blockchain": ["COIN", "MSTR", "HOOD", "MARA", "RIOT", "CLSK", "IREN"],
+}
+
+
+def download_prices(tickers, chunk=250):
+    """3 years of split/dividend-adjusted daily bars from Yahoo Finance (+ regime ETFs)."""
+    import yfinance as yf
+    tickers = list(dict.fromkeys(list(tickers) + REGIME_ETFS))
+    parts = {k: [] for k in ["Open", "High", "Low", "Close", "Volume"]}
+    for i in range(0, len(tickers), chunk):
+        batch = tickers[i:i + chunk]
+        print(f"  downloading {i + 1}-{i + len(batch)} of {len(tickers)}")
+        d = yf.download(batch, period="3y", interval="1d", auto_adjust=True,
+                        group_by="column", threads=True, progress=False)
+        for k in parts:
+            x = d[k]
+            if isinstance(x, pd.Series):
+                x = x.to_frame(batch[0])
+            parts[k].append(x)
+    out = {k: pd.concat(v, axis=1) for k, v in parts.items()}
+    out = {k: v.loc[:, ~v.columns.duplicated()] for k, v in out.items()}
+    return out["Open"], out["High"], out["Low"], out["Close"], out["Volume"]
+
+
+_v3_demo_data = demo_data
+
+
+def demo_data(*a, **k):
+    u, o, h, l, c, v, themes = _v3_demo_data(*a, **k)
+    rng = np.random.default_rng(1)
+    for e in REGIME_ETFS:
+        if e not in c:
+            c[e] = c[BENCH] * np.exp(np.cumsum(rng.normal(0, 0.004, len(c))))
+            o[e], h[e], l[e], v[e] = c[e].shift(1).bfill(), c[e] * 1.005, c[e] * 0.995, 1e7
+    return u, o, h, l, c, v, themes
+
+
+def rs_daily(C, days=253):
+    """Point-in-time RS rating (1-99) for each of the last `days` sessions. Same formula as RS."""
+    ws = 0.4 * (C / C.shift(63) - 1) + 0.2 * (C / C.shift(126) - 1) + 0.2 * (C / C.shift(189) - 1) + 0.2 * (C / C.shift(252) - 1)
+    ws = ws.iloc[-days:]
+    return (ws.rank(axis=1, pct=True) * 98 + 1).round()
+
+
+def prank(s, invert=False):
+    r = s.rank(pct=True) * 100
+    return (100 - r) if invert else r
+
+
