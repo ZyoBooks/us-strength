@@ -1,0 +1,76 @@
+  for(let k=0;k<5;k++){const v=lo+(hi-lo)*k/4,yy=y(v);s+=`<line x1="4" x2="${W-P}" y1="${yy}" y2="${yy}" stroke="#242830"/><text x="${W-P+4}" y="${yy+4}" fill="#8a909a" font-size="10">${v.toFixed(2)}</text>`}
+  for(let i=0;i<n;i++){const up=c.c[i]>=c.o[i],col=up?'#34c27a':'#e5534b',xx=x(i);
+    s+=`<line x1="${xx}" x2="${xx}" y1="${y(c.h[i])}" y2="${y(c.l[i])}" stroke="${col}" stroke-width="0.8"/>`;
+    const a=y(Math.max(c.o[i],c.c[i])),b=y(Math.min(c.o[i],c.c[i]));s+=`<rect x="${xx-cw/2}" y="${a}" width="${cw}" height="${Math.max(0.8,b-a)}" fill="${col}"/>`}
+  const line=(arr,col)=>`<polyline fill="none" stroke="${col}" stroke-width="1.4" points="${arr.map((v,i)=>v==null?'':`${x(i)},${y(v)}`).join(' ')}"/>`;
+  s+=line(c.e,'#e0a43a')+line(c.s,'#4d8fe8');
+  s+=`<text x="4" y="${H-4}" fill="#8a909a" font-size="10">${D.chart_range[0]}</text><text x="${W-P}" y="${H-4}" fill="#8a909a" font-size="10" text-anchor="end">${D.chart_range[1]}</text></svg>`;
+  return s+'<div class="mut" style="font-size:11px"><span style="color:#e0a43a">━</span> 21 EMA &nbsp; <span style="color:#4d8fe8">━</span> 50 SMA</div>';
+}
+function tags(s){
+  const t=[];if(s.breakout_today)t.push(['Breakout','g']);if(s.pocket_pivot)t.push(['Pocket pivot','b']);
+  if(s.new_52w_high)t.push(['52w high','g']);if(s.vcp)t.push(['VCP','b']);if(s.trend_template)t.push(['Trend template','g']);
+  if(s.darvas_box)t.push(['Darvas','b']);if(s.extended)t.push(['Extended','r']);if(s.status==='Failed')t.push(['Failed','r']);
+  return t.map(([n,c])=>`<span class="tag t-${c}">${n}</span>`).join('');
+}
+function stockCard(s,i){
+  const st={'Just broke out':'g','Holding':'g','Basing':'b','Failed':'r'}[s.status];
+  return `<div class="sc"><div class="hd"><div><span class="mut">${i+1}</span> <span class="tk">${s.ticker}</span><div class="nm">${s.name??''} · ${s.sector??''}</div></div>
+   <div style="text-align:right"><b style="font-size:17px">${s.price?.toFixed(2)}</b> <span class="${pc(s['chg_1d_%'])}">${fmt(s['chg_1d_%'],2)}%</span></div></div>
+   ${candles(s.ticker)}
+   <div class="stats"><div>MOMENTUM<b class="${s.momentum>=80?'up':''}">${s.momentum??'–'}</b></div><div>RS<b>${rsB(s.RS)}</b></div>
+   <div>BREAKOUT VOL<b>${s.breakout_vol?s.breakout_vol.toFixed(1)+'×':'–'}</b></div><div>VS 50 DMA<b class="${pc(s['vs_50dma_%'])}">${fmt(s['vs_50dma_%'])}%</b></div></div>
+   <div class="tags"><span class="mut" style="font-size:11px">TAGS</span>${tags(s)||'<span class="mut">–</span>'}</div>
+   ${s.base?`<div class="tags"><span class="mut" style="font-size:11px">BASE</span><span class="${st?'t-'+st:''}" style="background:none;border:0;font-weight:600;color:var(--${st==='r'?'r':st==='b'?'b':'g'})">${s.base}</span></div>`:''}</div>`;
+}
+
+/* ---------- breakout tracker ---------- */
+const STAT=['Just broke out','Holding','Basing','Failed'],STC={'Just broke out':'t-g','Holding':'t-g','Basing':'t-b','Failed':'t-r'};
+let bkS='Just broke out',bkList=[];
+function renderBk(){
+  $('#bkst').innerHTML='';STAT.forEach(st=>{const n=D.stocks.filter(s=>s.status===st&&liquid(s)).length;
+    const b=el('button',{className:'chip '+STC[st]+(st===bkS?' on':'')},`${st} · <b style="margin:0">${n}</b>`);b.style.background=st===bkS?'':'';b.onclick=()=>{bkS=st;renderBk()};$('#bkst').append(b)});
+  const k=$('#bksort').value;
+  bkList=D.stocks.filter(s=>s.status===bkS&&liquid(s)&&D.charts[s.ticker]).sort((a,b)=>(b[k]??-1e9)-(a[k]??-1e9)).slice(0,60);
+  $('#bklist').innerHTML=bkList.length?bkList.map(stockCard).join(''):'<div class="card mut">Nothing here today.</div>';
+}
+$('#bksort').onchange=renderBk;
+$('#copytv').onclick=()=>{navigator.clipboard?.writeText(bkList.map(s=>s.ticker).join(',')).then(()=>toast('Copied '+bkList.length+' tickers'),()=>toast('Copy failed'))};
+renderBk();
+
+/* ---------- RRG + group table ---------- */
+let gK='Themes',gPh='All';
+function renderRRG(){
+  seg($('#rrgkind'),['All','Sectors','Industries','Themes'],gK,k=>{gK=k;renderRRG()});
+  $('#rrgtitle').textContent=(gK==='All'?'Group':gK.replace(/s$/,'').replace('Industrie','Industry'))+' rotation';
+  $('#phf').innerHTML='';['All','Leading','Improving','Weakening','Lagging'].forEach(p=>{const b=el('button',{className:'ph '+p+(p===gPh?' on':''),textContent:(p==='All'?'':'● ')+p});b.onclick=()=>{gPh=p;renderRRG()};$('#phf').append(b)});
+  let g=D.groups.filter(x=>(gK==='All'||x.kind===gK)&&x.tail&&x.tail.length);
+  const gp=gPh==='All'?g:g.filter(x=>x.phase===gPh);
+  // chart
+  const W=360,H=360,pad=14,pts=gp.flatMap(x=>$('#tails').checked?x.tail:[x.tail[x.tail.length-1]]);
+  const mx=Math.max(0.5,...pts.map(p=>Math.abs(p[0]-100)))*1.15,my=Math.max(0.5,...pts.map(p=>Math.abs(p[1]-100)))*1.15;
+  const X=v=>pad+(v-100+mx)/(2*mx)*(W-2*pad),Y=v=>pad+(100+my-v)/(2*my)*(H-2*pad-16);const placed=[];
+  let s=`<svg viewBox="0 0 ${W} ${H}" width="100%"><rect x="${pad}" y="${pad}" width="${(W-2*pad)/2}" height="${(H-2*pad-16)/2}" fill="#142036"/>
+  <rect x="${W/2}" y="${pad}" width="${(W-2*pad)/2}" height="${(H-2*pad-16)/2}" fill="#13261d"/>
+  <rect x="${pad}" y="${Y(100)}" width="${(W-2*pad)/2}" height="${(H-2*pad-16)/2}" fill="#2a1618"/>
+  <rect x="${W/2}" y="${Y(100)}" width="${(W-2*pad)/2}" height="${(H-2*pad-16)/2}" fill="#2a2214"/>
+  <text x="${pad+8}" y="${pad+18}" fill="#8fb4ef" font-size="14" font-weight="700">Improving</text><text x="${W-pad-8}" y="${pad+18}" fill="#6fd39f" font-size="14" font-weight="700" text-anchor="end">Leading</text>
+  <text x="${pad+8}" y="${Y(100)+(H-2*pad-16)/2-8}" fill="#ef8a84" font-size="14" font-weight="700">Lagging</text><text x="${W-pad-8}" y="${Y(100)+(H-2*pad-16)/2-8}" fill="#eec170" font-size="14" font-weight="700" text-anchor="end">Weakening</text>
+  <text x="${W/2}" y="${H-2}" fill="#8a909a" font-size="11" text-anchor="middle">RS-Ratio → vs S&amp;P 500 · ↑ RS-Momentum (weekly)</text>`;
+  const lbl=gp.length<=20;
+  gp.forEach(x=>{const c=PH[x.phase],t=x.tail,l=t[t.length-1];
+    if($('#tails').checked&&t.length>1)s+=`<polyline fill="none" stroke="${c}" stroke-opacity=".55" stroke-width="1.5" points="${t.map(p=>X(p[0])+','+Y(p[1])).join(' ')}"/>`+t.slice(0,-1).map(p=>`<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="1.8" fill="${c}" fill-opacity=".6"/>`).join('');
+    const cx=X(l[0]),cy=Y(l[1]);s+=`<g><title>${x.name} (${x.kind}) RS ${x.RS}</title><rect x="${cx-5}" y="${cy-5}" width="10" height="10" transform="rotate(45 ${cx} ${cy})" fill="${c}" stroke="#000"/></g>`;
+    let ly=cy+4;const lw=x.name.length*5.6,lx0=cx>W*0.6?cx-9-lw:cx+9;
+    for(const d of [0,12,-12,24,-24,36,-36]){const yy=cy+4+d;if(!placed.some(q=>Math.abs(q[1]-yy)<11&&lx0<q[0]+q[2]&&q[0]<lx0+lw)){ly=yy;break}}
+    placed.push([lx0,ly,lw]);
+    if(lbl)s+=`<text x="${cx+(cx>W*0.6?-9:9)}" y="${ly}" fill="#e8eaed" font-size="10" font-weight="600" text-anchor="${cx>W*0.6?'end':'start'}" paint-order="stroke" stroke="#0b0d10" stroke-width="3">${x.name}</text>`});
+  $('#rrg').innerHTML=s+'</svg>'+(lbl?'':'<div class="mut">Tap a phase filter to reduce points; long-press/hover a marker for its name.</div>');
+  // table
+  const order=['Leading','Improving','Weakening','Lagging'];let h=`<table><tr><th>${gK==='All'?'Group':gK.replace(/s$/,'').replace('Industrie','Industry')}</th><th>RS</th><th>1M</th><th>3M</th><th>6M</th><th>ΔRS</th></tr>`;
+  order.filter(p=>gPh==='All'||p===gPh).forEach(p=>{const r=g.filter(x=>x.phase===p).sort((a,b)=>(b.RS??0)-(a.RS??0));if(!r.length)return;
+    h+=`<tr class="grp"><td colspan="6"><span class="badge" style="color:${PH[p]};border-color:${PH[p]}">● ${p}</span> <span class="mut">${r.length}</span></td></tr>`;
+    r.forEach(x=>h+=`<tr title="${(x.top||[]).join(', ')}"><td>${x.name}<div class="mut" style="font-size:11px">${gK==='All'?x.kind+' · ':''}${(x.top||[]).slice(0,3).join(' ')}</div></td><td>${rsB(x.RS)}</td><td class="${pc(x.r1m)}">${fmt(x.r1m)}%</td><td class="${pc(x.r3m)}">${fmt(x.r3m)}%</td><td class="${pc(x.r6m)}">${fmt(x.r6m)}%</td><td class="${pc(x.dRS)}">${fmt(x.dRS,0)}</td></tr>`)});
+  $('#gtable').innerHTML=h+'</table>';
+}
+$('#tails').onchange=renderRRG;renderRRG();
