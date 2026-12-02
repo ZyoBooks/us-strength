@@ -20,29 +20,15 @@ function renderStk(){
 $('#q').oninput=renderStk;$('#minrs').onchange=renderStk;renderStk();
 </script></body></html>"""
 
-# ---- data export for RRG tuning (weekly closes of sectors/themes + SPY)
-_REC = []
-_orig_rrg = rrg
+# ---- RRG v2: JdK-style, 10-week normalized RS-Ratio and RS-Momentum (weekly)
 def rrg(series, bench, tail=7):
-    _REC.append(series)
-    return _orig_rrg(series, bench, tail)
-_orig_cg = compute_groups
-def compute_groups(*a, **k):
-    gdf = _orig_cg(*a, **k)
-    try:
-        out = {}
-        for row, s in zip(gdf.itertuples(), _REC):
-            if row.kind in ("Themes", "Sectors"):
-                out[row.name] = [round(float(x), 3) for x in s.resample("W-FRI").last().dropna().tail(80)]
-        b = a[1][BENCH].ffill().resample("W-FRI").last().dropna().tail(80)
-        out["SPY"] = [round(float(x), 3) for x in b]
-        out["_dates"] = [d.strftime("%Y-%m-%d") for d in b.index]
-        os.makedirs(OUT_DIR, exist_ok=True)
-        with open(os.path.join(OUT_DIR, "weekly.json"), "w") as f:
-            json.dump(out, f, separators=(",", ":"))
-    except Exception as e:
-        print("export failed:", e)
-    return gdf
+    w = series.resample("W-FRI").last().dropna()
+    b = bench.resample("W-FRI").last().reindex(w.index)
+    rs = w / b
+    ratio = 100 + zscore(rs, 10)
+    mom = 100 + zscore(ratio.diff(), 10)
+    pts = pd.DataFrame({"x": ratio, "y": mom}).dropna().tail(tail)
+    return [[round(float(x), 2), round(float(y), 2)] for x, y in pts.values]
 
 
 if __name__ == "__main__":
