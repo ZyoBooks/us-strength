@@ -1,0 +1,23 @@
+V4_JS_D = r"""
+/* ---- research ---- */
+page('res','Follow-through & Research');
+RENDER.res=()=>{const R=D.research||{};const dims={scanner:'Scanner',regime:'Market regime',rs_b:'RS rating',accel_b:'RS acceleration',adr_b:'ADR20',tight_b:'Tightness',demand_b:'Demand',hv:'HVE / HV1'};
+  $('#res-body').innerHTML=`<p class="note">Every stock that passes a preset scanner (A–I) or a new Episodic Pivot is stored once per day with its values at signal time (never rewritten). Returns are measured afterwards from the signal-day close. Collected so far: <b>${R.n||0}</b> signals over <b>${R.days||0}</b> trading days${R.first?' since '+R.first:''}. Results are meaningful only after enough days accumulate.</p>
+  <div class="ctl" style="margin:8px 0"><span class="mut">Split by</span><select id="rdim">${Object.entries(dims).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select><a class="chip" href="signals_followthrough.csv" download style="text-decoration:none">Download all signals</a></div><div id="rest"></div>
+  <p class="note"><b>Definitions.</b> Dn = close n sessions later vs signal close. MFE/MAE = best high / worst low within 20 sessions. Stop = signal-day low; R = (exit − entry) ÷ (entry − stop). Exit = close after 20 sessions, or −1R if the stop was hit first. Failure = trades below signal-day low within 10 sessions. %3R uses the highest high within 20 sessions and ignores intraday order. This is a <b>signal study</b>, not a strategy backtest; universe = current index members (some survivorship bias).</p>`;
+  const draw=()=>{const d=$('#rdim').value;const rows=(R.stats||[]).filter(r=>r.dim===d).map(r=>Object.assign(r,{sn:(R.names||{})[r.scanner]||r.scanner}));const p=f=>({l:f,f,h:r=>r[f]==null?'–':sg(r[f])});
+    table('#rest','res',[{l:'Scanner',f:'sn'},{l:d==='scanner'?'':dims[d],f:'value',h:r=>d==='scanner'?'':r.value},{l:'N',f:'n'},{l:'N D20',f:'n20'},p('avg1'),p('avg5'),p('avg20'),p('med20'),{l:'%+ D20',f:'pos20',h:r=>fmt(r.pos20,0,false)},p('avg60'),p('MFE20'),p('MAE20'),
+      {l:'Fail%',f:'fail',h:r=>fmt(r.fail,0,false)},{l:'Stop%',f:'stopped',h:r=>fmt(r.stopped,0,false)},{l:'Win%',f:'win',h:r=>fmt(r.win,0,false)},{l:'AvgW R',f:'avgW',h:r=>fmt(r.avgW,2,false)},{l:'AvgL R',f:'avgL',h:r=>fmt(r.avgL,2,false)},{l:'Exp R',f:'exp',h:r=>sg(r.exp,2)},{l:'≥3R%',f:'r3',h:r=>fmt(r.r3,0,false)},{l:'≥5R%',f:'r5',h:r=>fmt(r.r5,0,false)},{l:'≥10R%',f:'r10',h:r=>fmt(r.r10,0,false)}],rows,{sort:2,name:'signal_study_'+d})};
+  $('#rdim').onchange=draw;draw()};
+/* ---- watchlist & settings ---- */
+page('wl','My Watchlist');
+RENDER.wl=()=>{const st=[...WL].map(t=>S[t]).filter(Boolean);$('#wl-body').innerHTML=st.length?'<div id="wlt"></div><p class="note">Tap ☆ next to any ticker to add or remove. Saved on this device.</p>':'<p class="note">No stocks yet. Tap ☆ next to any ticker in the new tables to add it.</p>';
+  if(st.length)table('#wlt','wl',[cTk,cRS,cSp,nc('1D','chg_1d_%'),nc('Δ20D','dRS20',0),{l:'Demand',f:r=>dScore(r)},{l:'Tight',f:'tight'},{l:'ADR20',f:'adr20'},nc('fr 52wH','%_from_52w_high'),{l:'Leader',f:'leader'},{l:'Presets',f:r=>(r.pre||[]).join(' ')}],st,{sort:1,name:'watchlist'})};
+page('set','Settings');
+RENDER.set=()=>{const lab=['RVOL20','Up/Down vol','Close location','Down-day RS','Volume vs 1y max','Range expansion'];
+  $('#set-body').innerHTML=`<h3 style="margin:10px 0 6px">Momentum filter (Action lists B, E, G and Tight Base option)</h3><div class="ctl" style="margin:0">Price ≥ $<input class="num" id="sp" type="number" value="${SET.price}"> ADR20 ≥ <input class="num" id="sa" type="number" value="${SET.adr}">% Avg $Vol ≥ <input class="num" id="sv" type="number" value="${SET.adv}">M · above SMA50 (always)</div>
+  <p class="note">Float ≤ 200M: N/A — float data is not in the free data source.</p><h3 style="margin:14px 0 6px">Demand Score weights</h3>${lab.map((l,i)=>`<div class="ctl" style="margin:4px 0">${l} <input class="num" data-wi="${i}" type="number" value="${SET.w[i]}"></div>`).join('')}
+  <div class="row" style="margin-top:10px"><button class="chip" id="ssv">Save</button><button class="chip" id="srs">Reset defaults</button></div>`;
+  $('#ssv').onclick=()=>{SET.price=+$('#sp').value;SET.adr=+$('#sa').value;SET.adv=+$('#sv').value;SET.w=[...document.querySelectorAll('[data-wi]')].map(x=>+x.value||0);LS.set('usrs_set',SET);toast('Saved')};
+  $('#srs').onclick=()=>{SET={price:5,adr:4,adv:10,w:[15,20,15,20,15,15]};LS.set('usrs_set',SET);RENDER.set();toast('Defaults restored')}};
+"""
