@@ -1,0 +1,46 @@
+V4_JS_C = r"""
+/* ================= v4: group rotation, themes, presets, research, watchlist, settings ================= */
+var CT=LS.get('usrs_themes',null);var THM=CT||D.themes;
+function membersOf(g){return g.kind==='Themes'?(THM[g.name]||[]):D.stocks.filter(s=>(g.kind==='Sectors'?s.sector:s.industry)===g.name).map(s=>s.ticker)}
+function clientGroup(name,tk){const x=tk.map(t=>S[t]).filter(s=>s&&(s.avg_dollar_vol_M??0)>=5);const med=a=>{a=a.filter(v=>v!=null).sort((p,q)=>p-q);return a.length?a[Math.floor((a.length-1)/2)]/2+a[Math.ceil((a.length-1)/2)]/2:null};
+  const pct=f=>x.length?x.filter(f).length/x.length*100:null;return {kind:'Themes',name,n_liq:x.length,med_rs:med(x.map(s=>s.RS)),med_drs5:med(x.map(s=>s.dRS5)),med_drs20:med(x.map(s=>s.dRS20)),
+  pct_a20:pct(s=>s.above20),pct_a50:pct(s=>s.above50),pct_a200:pct(s=>s.above200),pct_rs85:pct(s=>s.RS>=85),n_52wh:x.filter(s=>s.new_52w_high).length,n_hv:x.filter(s=>s.hv1||s.hve).length,n_uvol:x.filter(s=>s.rvol20>=2).length,
+  r1w:med(x.map(s=>s['ret_1w_%'])),r1m:med(x.map(s=>s['ret_1m_%'])),r3m:med(x.map(s=>s['ret_3m_%'])),r6m:med(x.map(s=>s['ret_6m_%'])),phase:'custom',custom:true}}
+function groupRows(kind){if(kind!=='Themes'||!CT)return D.groups.filter(g=>g.kind===kind);
+  return Object.keys(THM).map(n=>{const s=D.groups.find(g=>g.kind==='Themes'&&g.name===n);const same=s&&JSON.stringify([...(D.themes[n]||[])].sort())===JSON.stringify([...THM[n]].sort());return same?s:clientGroup(n,THM[n])})}
+page('grp','Rotation');var gpK='Sectors';
+RENDER.grp=()=>{if(window.PGARG){gpK=window.PGARG;window.PGARG=null}
+  const rows=groupRows(gpK).map(g=>Object.assign(g,{c1:g.rank_1D!=null?g.rank_1D-g.rank:null,c5:g.rank_1W!=null?g.rank_1W-g.rank:null,c20:g.rank_20D!=null?g.rank_20D-g.rank:null}));
+  const b=$('#grp-body');b.innerHTML=`<div class="row" id="gpseg" style="margin:8px 0"></div>${gpK==='Themes'?'<button class="chip" id="thed">Edit themes</button>':''}<div id="gpsum"></div><h3 style="margin:14px 0 6px">All ${gpK}</h3><div id="gpt"></div><div id="gpm"></div>
+   <p class="note"><b>Rank</b> = rank of the group's weighted 3/6/9/12-month return (same formula as stock RS). <b>Med RS</b> = median RS of liquid members. Breadth columns use liquid members (avg $ volume ≥ $5M). <b>Rotation chart</b> (Sectors tab): RS-Ratio = 100 + 10-week z-score of weekly (group ÷ SPY); RS-Momentum = 100 + 10-week z-score of the weekly change in RS-Ratio; quadrants split at 100. Sectors use SPDR ETFs; industries/themes use equal-weight baskets.</p>`;
+  ['Sectors','Industries','Themes'].forEach(k=>{const x=el('button',{className:'chip'+(k===gpK?' on':''),textContent:k});x.onclick=()=>{gpK=k;RENDER.grp()};$('#gpseg').append(x)});
+  const nm={l:'Group',f:'name',h:r=>`<a href="#" data-g="${r.name.replace(/"/g,'')}" style="color:var(--txt)"><b>${r.name}</b></a><div class="mut" style="font-size:10px">${r.phase||''} · ${r.n_liq??''} liquid</div>`};
+  const pctc=(l,f)=>({l,f,h:r=>r[f]==null?'–':Math.round(r[f])+'%'});
+  const cols=[nm,{l:'Rank',f:'rank'},nc('Δ1D','c1',0),nc('Δ5D','c5',0),nc('Δ20D','c20',0),{l:'Med RS',f:'med_rs',h:r=>rsB(r.med_rs==null?null:Math.round(r.med_rs))},nc('ΔRS5','med_drs5',0),nc('ΔRS20','med_drs20',0),
+    nc('1W','r1w'),nc('1M','r1m'),nc('3M','r3m'),nc('6M','r6m'),pctc('>20','pct_a20'),pctc('>50','pct_a50'),pctc('>200','pct_a200'),pctc('RS85','pct_rs85'),{l:'52wH',f:'n_52wh'},{l:'HV',f:'n_hv'},{l:'UVol',f:'n_uvol'}];
+  const mini=(t,list)=>list.length?`<h4 style="margin:12px 0 4px">${t}</h4>`+list.slice(0,6).map(g=>`<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"><a href="#" data-g="${g.name.replace(/"/g,'')}" style="color:var(--txt)">${g.name}</a><span class="mut">RS ${g.med_rs==null?'–':Math.round(g.med_rs)} · Δ5D ${fmt(g.c5,0)} · ${g.phase||''}</span></div>`).join(''):'';
+  const by=(f,d=-1)=>(a,b)=>((a[f]??-1e9)-(b[f]??-1e9))*d;
+  $('#gpsum').innerHTML=mini('Top climbers (5D rank)',rows.filter(g=>g.c5>0).sort(by('c5')))+mini('Top fallers (5D rank)',rows.filter(g=>g.c5<0).sort(by('c5',1)))+
+    mini('Emerging '+gpK,rows.filter(g=>g.phase==='Improving'&&g.med_drs5>0).sort(by('med_drs20')))+mini('Confirmed leading',rows.filter(g=>g.phase==='Leading'&&g.med_rs>=80&&g.pct_a50>=60).sort(by('med_rs')))+
+    (gpK!=='Sectors'?mini('Re-ignition (was RS≥75, pulled back, now turning up with volume)',rows.filter(g=>g.reignite)):'');
+  table('#gpt','grp'+gpK,cols,rows,{sort:5,name:gpK.toLowerCase()});
+  b.onclick=e=>{const a=e.target.closest('[data-g]');if(!a)return;e.preventDefault();const g=rows.find(r=>r.name===a.dataset.g)||{kind:gpK,name:a.dataset.g};
+    const st=membersOf(g).map(t=>S[t]).filter(Boolean);$('#gpm').innerHTML=`<div class="card" style="margin:12px 0;padding:12px"><h3 style="margin:0 0 8px">${g.name} · ${st.length} stocks</h3><div id="gpmt"></div></div>`;
+    table('#gpmt','gm',[cTk,cRS,cSp,nc('Δ5D','dRS5',0),nc('Δ20D','dRS20',0),nc('1D','chg_1d_%'),nc('1M','ret_1m_%'),nc('fr 52wH','%_from_52w_high'),{l:'Demand',f:r=>dScore(r)},{l:'Tight',f:'tight'},{l:'Leader',f:'leader'}],st,{sort:1,name:g.name});$('#gpm').scrollIntoView({behavior:'smooth'})};
+  const te=$('#thed');if(te)te.onclick=themeEditor};
+function themeEditor(){const names=Object.keys(THM);$('#gpm').innerHTML=`<div class="card" style="margin:12px 0;padding:12px"><h3 style="margin:0 0 8px">Edit themes (saved on this device)</h3>
+  <select id="tsel"><option value="">+ New theme</option>${names.map(n=>`<option>${n}</option>`).join('')}</select><input id="tnm" placeholder="Theme name" style="margin:8px 0;width:100%"><textarea id="ttk" rows="3" style="width:100%;background:var(--chip);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:8px" placeholder="Tickers, comma separated"></textarea>
+  <div class="row" style="margin-top:8px"><button class="chip" id="tsv">Save</button><button class="chip" id="tdl">Delete</button><button class="chip" id="trs">Reset to default themes</button></div><p class="note">A stock can be in many themes. Custom/edited themes show median RS and breadth from today's data; rotation-chart tails and rank history update for default themes only. Tickers outside the scanned universe are ignored.</p></div>`;
+  const ld=()=>{const n=$('#tsel').value;$('#tnm').value=n;$('#ttk').value=n?(THM[n]||[]).join(', '):''};$('#tsel').onchange=ld;
+  const save=t=>{THM=t;CT=t;LS.set('usrs_themes',t);RENDER.grp();themeEditor()};
+  $('#tsv').onclick=()=>{const n=$('#tnm').value.trim();if(!n)return toast('Name needed');const t=Object.assign({},THM);const old=$('#tsel').value;if(old&&old!==n)delete t[old];t[n]=$('#ttk').value.toUpperCase().split(/[\s,]+/).filter(Boolean);save(t);toast('Saved '+n)};
+  $('#tdl').onclick=()=>{const n=$('#tsel').value;if(!n)return;const t=Object.assign({},THM);delete t[n];save(t);toast('Deleted '+n)};
+  $('#trs').onclick=()=>{try{localStorage.removeItem('usrs_themes')}catch(e){}CT=null;THM=D.themes;RENDER.grp();toast('Default themes restored')}}
+/* ---- preset scanners in Scans tab ---- */
+[['A','Emerging Leaders','RS up ≥15 in 20D, RS ≥60, RS line rising, volume expanding, industry/theme RS improving'],['B','Established Leaders','RS ≥90, above SMA50, ≤10% from 52W high, 1M return > 0',1],
+ ['C','Hidden Leaders','RS line at 63D high before price, outperforms SPY on down days, not extended'],['D','Explosive Demand','HVE/HV1 in last 5 days, RVOL ≥2, gap ≥3% or range ≥1.8×, close in top 30%'],
+ ['E','Five-Star Candidates','Strong theme, RS ≥80, prior power move, Tightness ≥60, volume dry-up, above SMA50 + momentum filter',1],['F','Post-Gap Tight Base','Gap/volume event 5–30 days ago, holding above pre-gap close, tightening, near EMA10/20 (Post-Gap Candidate — catalyst not verified)'],
+ ['G','Momentum Burst Anticipation','Prior momentum, tight 3 days, volume contracting, above SMA50, not extended + momentum filter',1],['H','Theme Re-Ignition','Member of a theme that led, pulled back and is turning up with volume (no SMA50 requirement)'],
+ ['I','Deteriorating Leaders','Former RS ≥85 leaders losing RS, below SMA20/50, weak volume, ≥15% off high']].forEach(([k,n,d,act])=>SCANS.push([k+'. '+n,d+(act?' · Action list':''),s=>(s.pre||[]).includes(k)&&(!act||momOK(s)),'pre']));
+(function(){$('#scanchips').innerHTML='';SCANS.forEach(([n,,f],i)=>{const b=el('button',{className:'chip'},`${n}<b>${D.stocks.filter(s=>liquid(s)&&f(s)).length}</b>`);b.onclick=()=>showScan(i);$('#scanchips').append(b)});showScan(scI)})();
+"""
