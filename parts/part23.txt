@@ -1,0 +1,326 @@
+# ================================================================== v5: data validation report
+def _rating(sc):
+    """Independent re-implementation of the 1-99 percentile rating (average rank for ties)."""
+    valid = np.sort(sc[~np.isnan(sc)])
+    n = len(valid)
+    out = np.full(len(sc), np.nan)
+    for j, x in enumerate(sc):
+        if x != x or n == 0:
+            continue
+        lt, le = np.searchsorted(valid, x, "left"), np.searchsorted(valid, x, "right")
+        out[j] = min(99.0, max(1.0, float(np.round((lt + (le - lt + 1) / 2) / n * 98 + 1))))
+    return out
+
+
+def _pct(arr):
+    """Percentile rank 0-100 (average rank), NaN kept."""
+    valid = np.sort(arr[~np.isnan(arr)])
+    n = len(valid)
+    out = np.full(len(arr), np.nan)
+    for j, x in enumerate(arr):
+        if x == x and n:
+            lt, le = np.searchsorted(valid, x, "left"), np.searchsorted(valid, x, "right")
+            out[j] = (lt + (le - lt + 1) / 2) / n * 100
+    return out
+
+
+def _stooq_close(t):
+    import requests
+    r = requests.get(f"https://stooq.com/q/l/?s={t.lower().replace('-', '.')}.us&f=sd2c&h&e=csv",
+                     headers={"User-Agent": "Mozilla/5.0"}, timeout=10)
+    lines = r.text.strip().splitlines()
+    if len(lines) < 2:
+        return None, None
+    p = lines[1].split(",")
+    if len(p) < 3 or p[2] in ("N/D", ""):
+        return None, None
+    return p[1], float(p[2])
+
+
+def validate(u, df, c, h, l, v, regime, status):
+    t0 = time.time()
+    checks = []
+
+    def add(name, formula, ok, detail, sample=None):
+        checks.append({"name": name, "formula": formula, "status": ok, "detail": detail, "sample": sample or []})
+
+    tk = list(df.ticker)
+    st = df.set_index("ticker")
+    C, H, L, V = c[tk].ffill(), h[tk].ffill(), l[tk].ffill(), v[tk].fillna(0)
+    A, AH, AL, AV = C.values, H.values, L.values, V.values
+    N, M = A.shape
+
+    def score_at(off):
+        e = N - 1 - off
+        out = np.full(M, np.nan)
+        if e - 252 < 0:
+            return out
+        for j in range(M):
+            x = A[[e, e - 63, e - 126, e - 189, e - 252], j]
+            if not np.isnan(x).any():
+                out[j] = 0.4 * (x[0] / x[1] - 1) + 0.2 * (x[0] / x[2] - 1) + 0.2 * (x[0] / x[3] - 1) + 0.2 * (x[0] / x[4] - 1)
+        return out
+
+    def cmp(name, formula, mine, col, tol, as_int=True):
+        theirs = pd.to_numeric(st[col], errors="coerce").astype(float).values if col in st else np.full(M, np.nan)
+        both = ~np.isnan(mine) & ~np.isnan(theirs)
+        if not both.any():
+            add(name, formula, "N/A", "no comparable values")
+            return
+        d = np.abs(mine[both] - theirs[both])
+        bad = np.where(both)[0][d > tol]
+        exact = float((d <= (0 if as_int else tol)).mean() * 100)
+        smp = [[tk[j], None if theirs[j] != theirs[j] else round(float(theirs[j]), 2), round(float(mine[j]), 2)] for j in
+               (list(bad[:8]) + [j for j in np.argsort(-np.nan_to_num(theirs, nan=-1e9))[:4]])]
+        add(name, formula, "PASS" if len(bad) == 0 else "FAIL",
+            f"{int(both.sum())} stocks compared · max difference {d.max():.3g} · {exact:.1f}% identical · {len(bad)} outside tolerance ±{tol}", smp)
+
+    rs0 = _rating(score_at(0))
+    cmp("RS rating", "Percentile (1–99) of 0.4·R63 + 0.2·R126 + 0.2·R189 + 0.2·R252 (trading days) among all ranked stocks", rs0, "RS", 0)
+    rs5, rs20, rs21 = _rating(score_at(5)), _rating(score_at(20)), _rating(score_at(21))
+    cmp("RS change 5D", "RS today − RS rating recomputed as of 5 sessions ago (point-in-time)", rs0 - rs5, "dRS5", 0)
+    cmp("RS change 20D", "RS today − RS rating as of 20 sessions ago", rs0 - rs20, "dRS20", 0)
+    cmp("RS change 1M (classic column)", "RS today − RS rating as of 21 sessions ago", rs0 - rs21, "RS_change", 0)
+    adr = np.array([np.nanmean((AH[-20:, j] / AL[-20:, j] - 1) * 100) for j in range(M)])
+    cmp("ADR20 %", "Mean of (High ÷ Low − 1) × 100 over the last 20 sessions", adr, "adr20", 0.01, False)
+    hv1 = np.array([float(AV[-5:, j].max() >= AV[-252:, j].max() * 0.999) for j in range(M)])
+    hve = np.array([float(AV[-5:, j].max() >= AV[:, j].max() * 0.999) for j in range(M)])
+    cmp("HV1", "Highest daily volume of the last 5 sessions ≥ highest volume of the last 252 sessions", hv1,
+        "hv1", 0)
+    cmp("HVE (within data window)", f"Same, against the whole downloaded window ({N} sessions ≈ {N / 252:.1f} years) — true all-time volume is not available", hve, "hve", 0)
+    # tightness score
+    rg = lambda n: np.array([AH[-n:, j].max() / AL[-n:, j].min() - 1 for j in range(M)])
+    r5_20 = rg(5) / rg(20)
+    ad = lambda n: np.array([np.nanmean(AH[-n:, j] / AL[-n:, j] - 1) for j in range(M)])
+    a5_20 = ad(5) / ad(20)
+    v5_20 = np.array([AV[-5:, j].mean() / AV[-20:, j].mean() if AV[-20:, j].mean() > 0 else np.nan for j in range(M)])
+    bbw_p = np.full(M, np.nan)
+    for j in range(M):
+        x = A[:, j]
+        w = np.lib.stride_tricks.sliding_window_view(x[-271:], 20)
+        b = 4 * w.std(axis=1, ddof=1) / w.mean(axis=1)
+        b = b[-252:]
+        vv = b[~np.isnan(b)]
+        if len(vv) and b[-1] == b[-1]:
+            lt, le = np.searchsorted(np.sort(vv), b[-1], "left"), np.searchsorted(np.sort(vv), b[-1], "right")
+            bbw_p[j] = (lt + (le - lt + 1) / 2) / len(vv) * 100
+    dhi = np.array([A[-1, j] / AH[-20:, j].max() - 1 for j in range(M)]) * 100
+    comp = np.vstack([100 - _pct(r5_20), 100 - _pct(a5_20), 100 - _pct(v5_20), 100 - bbw_p, _pct(dhi)])
+    tight = np.round(np.nanmean(comp, axis=0))
+    cmp("Tightness Score", "Mean of percentiles: 5D/20D range (inverted), ADR5/ADR20 (inverted), Vol5/Vol20 (inverted), 100 − Bollinger-width percentile (1y), closeness to 20D high", tight, "tight", 1)
+    # market regime
+    bad = []
+    for r in regime:
+        s = c[r["etf"]].dropna().values
+        s10 = [s[-10 - i:len(s) - i].mean() for i in (0, 5)]
+        s20 = [s[-20 - i:len(s) - i].mean() for i in (0, 5)]
+        u10, u20 = s10[0] > s10[1], s20[0] > s20[1]
+        stt = "GREEN" if s10[0] > s20[0] and u10 and u20 else "RED" if s10[0] < s20[0] and not u10 else "YELLOW"
+        if stt != r["state"]:
+            bad.append([r["etf"], r["state"], stt])
+    add("Market regime", "GREEN: SMA10 > SMA20 and both higher than 5 sessions ago · RED: SMA10 < SMA20 and SMA10 falling · else YELLOW",
+        "PASS" if not bad else "FAIL", f"{len(regime)} ETFs recomputed · {len(bad)} mismatch", bad or [[r["etf"], r["state"], r["state"]] for r in regime])
+    # ---- data quality
+    asof = c.index[-1]
+    lastvalid = c[[t for t in u.ticker if t in c]].apply(lambda s: s.last_valid_index())
+    stale = sorted([t for t, d in lastvalid.items() if d is None or d < asof])
+    add("Fresh prices", "Every universe stock has a bar for the latest session", "PASS" if not stale else "WARN",
+        f"{len(stale)} of {len(lastvalid)} stocks have no bar for {asof.date()} (halted, delisted or ticker changed)", [[t] for t in stale[:20]])
+    n_listed = len(u)
+    add("Coverage", "Stocks with ≥ 260 sessions of history are ranked", "PASS" if len(df) / max(1, n_listed) >= 0.9 else "WARN",
+        f"{len(df)} of {n_listed} listed symbols ranked ({len(df) / max(1, n_listed) * 100:.1f}%)")
+    r1 = C.pct_change(fill_method=None).iloc[-5:]
+    jumps = [[t, str(d.date()), round(float(x) * 100, 1)] for (d, t), x in r1.stack().items() if abs(x) >= 0.4]
+    add("Extreme moves (last 5 sessions)", "|1-day return| ≥ 40% — real news or a bad/unadjusted bar; check before trading",
+        "PASS" if not jumps else "WARN", f"{len(jumps)} found", jumps[:20])
+    Hr, Lr, Cr = h[tk].iloc[-20:], l[tk].iloc[-20:], c[tk].iloc[-20:]
+    incons = int(((Hr < Lr) | (Cr > Hr * 1.001) | (Cr < Lr * 0.999)).sum().sum())
+    add("OHLC consistency (20 sessions)", "Low ≤ Close ≤ High on every bar", "PASS" if incons == 0 else "WARN", f"{incons} inconsistent bars")
+    zv = [t for t in tk if v[t].iloc[-1] == 0 or v[t].iloc[-1] != v[t].iloc[-1]]
+    add("Volume present", "Latest bar has volume > 0", "PASS" if not zv else "WARN", f"{len(zv)} stocks with zero/missing volume", [[t] for t in zv[:20]])
+    # ---- second source (best effort)
+    if status == "official":
+        smp = list(dict.fromkeys(["SPY", "QQQ", "AAPL", "MSFT", "NVDA"] + list(df.ticker.head(5))))
+        res, bad, errs = [], 0, 0
+        for t in smp:
+            try:
+                d, px = _stooq_close(t)
+                mine = float(c[t].dropna().iloc[-1]) if t in c else None
+                if d is None or mine is None:
+                    errs += 1
+                    continue
+                same_day = d.replace("-", "") == asof.strftime("%Y%m%d")
+                diff = (mine / px - 1) * 100
+                ok = same_day and abs(diff) <= 0.5
+                bad += 0 if ok else 1
+                res.append([t, round(mine, 2), round(px, 2), d, round(diff, 2)])
+            except Exception:
+                errs += 1
+        if res:
+            add("Second source: last close vs Stooq", "Latest Yahoo close vs Stooq close for the same date (tolerance 0.5%)",
+                "PASS" if bad == 0 else "WARN", f"{len(res)} compared · {bad} differ or dated differently · {errs} unavailable", res)
+        else:
+            add("Second source: last close vs Stooq", "Latest Yahoo close vs Stooq close", "N/A", "Stooq not reachable from the build server")
+    else:
+        add("Second source: last close vs Stooq", "Run only on official closes", "N/A", "Data is not an official close")
+    n_pass = sum(1 for x in checks if x["status"] == "PASS")
+    print(f"Validation: {n_pass}/{len(checks)} PASS in {time.time() - t0:.0f}s")
+    return {"checks": checks, "n_pass": n_pass, "n": len(checks), "secs": round(time.time() - t0)}
+
+
+# ================================================================== v5: follow-through audit
+def audit_signals(c, u, status):
+    out = {"exists": os.path.exists(SIG_FILE)}
+    if not out["exists"]:
+        out["note"] = "No signals stored yet. The first official close after this update starts the database."
+        return out
+    sig = pd.read_csv(SIG_FILE)
+    if not len(sig):
+        return out
+    src = sig["source"].fillna("live") if "source" in sig else pd.Series("live", index=sig.index)
+    asof = c.index[-1].strftime("%Y-%m-%d")
+    first = sig.date.min()
+    days = [d for d in c.index.strftime("%Y-%m-%d") if d >= first and (d < asof or status == "official")]
+    snapdir = os.path.join(RESEARCH_DIR, "daily")
+    snaps = {f[:10] for f in os.listdir(snapdir)} if os.path.isdir(snapdir) else set()
+    recorded = set(sig.date)
+    gaps = [d for d in days if d not in recorded and d not in snaps]
+    no_rows = [d for d in days if d not in recorded and d in snaps]
+    gone = sorted(set(sig.ticker) - set(u.ticker))
+    no_px = sorted(t for t in set(sig.ticker) if t not in c or c[t].iloc[-5:].isna().all())
+    dup = int(sig.duplicated(["date", "ticker", "scanner"]).sum())
+    future = int((sig.date > asof).sum())
+    per = sig.groupby("date").size().tail(15)
+    out.update({"n": int(len(sig)), "days": int(sig.date.nunique()), "first": first, "last": sig.date.max(),
+                "by_source": {k: int(v) for k, v in src.value_counts().items()}, "trading_days": len(days),
+                "gaps": gaps, "zero_days": no_rows, "left_universe": gone[:50], "n_left_universe": len(gone),
+                "no_price": no_px[:50], "n_no_price": len(no_px), "duplicates": dup, "future_rows": future,
+                "per_day": [[d, int(n)] for d, n in per.items()],
+                "by_scanner": {k: int(v) for k, v in sig.scanner.value_counts().items()}})
+    return out
+
+
+# ================================================================== v5: build
+_v5_build = build
+
+
+def _extra_news(df, n=40):
+    """Headlines for top confluence names that were not on the news shortlist, so Fresh Catalyst can be checked."""
+    x = df[(df.cf_n >= TOP_MIN_PASS - 1) & (df.cf.str[CF_KEYS.index("catalyst")] == "-")].sort_values(["cf_n", "RS"], ascending=False)
+    names = list(x.ticker.head(n))
+    if not names:
+        return df
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        got = dict(ex.map(_news_one, names))
+    pos = dict(zip(df.ticker, df.index))
+    for t, items in got.items():
+        if items:
+            deal, cats = _tag_news(items, pd.Timestamp(_ASOF[0] or df.attrs.get("asof") or pd.Timestamp.now()))
+            df.at[pos[t], "news"] = items[:5]
+            df.at[pos[t], "deal_cand"] = deal
+            df.at[pos[t], "cat"] = cats or None
+    print(f"News: {len(names)} extra confluence names checked")
+    return df
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v5_build(u, o, h, l, c, v, themes, demo)
+    t0 = time.time()
+    asof = c.index[-1]
+    status = "official" if demo else bar_status(asof)
+    real = (not demo) or os.environ.get("V5_TEST") == "1"
+    members = group_members(u, df, themes)
+    df = confluence(df, gdf, members, c=c, asof=asof, live=not demo)
+    if not demo:
+        try:
+            df = _extra_news(df)
+            df = confluence(df, gdf, members, c=c, asof=asof, live=True)
+        except Exception as e:
+            print("extra news skipped:", repr(e))
+    ign = ignition(df, gdf, members)
+    top = top_candidates(df)
+    regime, breadth = market_regime(c, df)
+    qstate = next((r["state"] for r in regime if r["etf"] == "QQQ"), "N/A")
+    rec = day_record(df, ign, top, qstate, regime, breadth, asof, "live" if status == "official" else status, c)
+    bf, arch = None, {}
+    if real:
+        try:
+            bf = backfill(u, o, h, l, c, v, themes, status)
+        except Exception as e:
+            print("Backfill skipped:", repr(e))
+        if status == "official":
+            save_record(rec)
+        arch = load_archives()
+    arch_all = dict(arch)
+    arch_all[rec["date"]] = arch.get(rec["date"]) if arch.get(rec["date"], {}).get("source") == "live" else rec
+    prev_d = max([d for d in arch if d < rec["date"]], default=None)
+    wn = whats_new(rec, arch.get(prev_d)) if prev_d else None
+    disc = None
+    try:
+        disc = discovery(arch_all, c, df, ign)
+    except Exception as e:
+        print("Discovery skipped:", repr(e))
+    try:
+        val = validate(u, df, c, h, l, v, regime, status)
+    except Exception as e:
+        print("Validation failed:", repr(e))
+        val = {"checks": [{"name": "Validation run", "status": "FAIL", "detail": repr(e), "formula": "", "sample": []}], "n_pass": 0, "n": 1}
+    aud = audit_signals(c, u, status) if real else {"exists": False, "note": "Demo data: no research database."}
+    # ---- history files for the date picker (fetched on demand)
+    hdir = os.path.join(OUT_DIR, "hist")
+    os.makedirs(hdir, exist_ok=True)
+    days = sorted(arch_all)
+    cpos = {x.strftime("%Y-%m-%d"): i for i, x in enumerate(c.index)}
+    for i, d in enumerate(days):
+        r = dict(arch_all[d])
+        r["new"] = whats_new(r, arch_all[days[i - 1]]) if i else None
+        ci = cpos.get(d)
+        r["since"] = {t: round(float((c[t].iloc[-1] / c[t].iloc[ci] - 1) * 100), 1) for t in r.get("top", [])
+                      if ci is not None and t in c and c[t].iloc[ci] == c[t].iloc[ci] and c[t].iloc[-1] == c[t].iloc[-1]}
+        with open(os.path.join(hdir, d + ".json"), "w", encoding="utf-8") as f:
+            json.dump(clean(r), f, separators=(",", ":"))
+    with open(os.path.join(hdir, "index.json"), "w") as f:
+        json.dump([[d, arch_all[d].get("source")] for d in days[::-1]], f)
+    now = _ny_now()
+    keep = ["ticker", "cf", "cf_n", "cf_f", "cf_u", "cf_grp", "cf_grp_rs", "cf_cat"]
+    xk = df.loc[df.cf.notna(), keep]
+    cfm = {r[0]: r[1:] for r in xk.astype(object).where(xk.notna(), None).values.tolist()}
+    # mini charts for candidates that the older chart list did not include
+    want = list(dict.fromkeys(top + list(df[(df.cf_n >= 7) & (df.avg_dollar_vol_M >= 5)].sort_values("RS", ascending=False).ticker.head(25))))
+    charts5 = {}
+    for t in want:
+        if t in c:
+            cc = c[t].ffill()
+            charts5[t] = {"o": o[t].ffill().iloc[-126:].round(2).tolist(), "h": h[t].ffill().iloc[-126:].round(2).tolist(),
+                          "l": l[t].ffill().iloc[-126:].round(2).tolist(), "c": cc.iloc[-126:].round(2).tolist(),
+                          "e": cc.ewm(span=21, adjust=False).mean().iloc[-126:].round(2).tolist(),
+                          "s": cc.rolling(50).mean().iloc[-126:].round(2).tolist()}
+    D5 = clean({
+        "cf": cfm, "cf_keys": CF_KEYS, "cf_names": CF_NAMES, "cf_rules": CF_RULES, "top": top, "top_min": TOP_MIN_PASS,
+        "ign": ign, "ign_checks": IGN_CHECKS, "ign_rules": IGN_RULES, "new": wn, "scan_label": SCAN_LABEL,
+        "disc": disc, "val": val, "charts": charts5, "audit": aud, "backfill": bf,
+        "mkt": {"asof": asof.strftime("%Y-%m-%d"), "bar": status, "built_ny": now.strftime("%Y-%m-%d %H:%M"),
+                "built_utc": dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M"), "tz": now.tzname()},
+    })
+    with open(path, encoding="utf-8") as fh:
+        html = fh.read()
+    k = html.rfind("</script></body>")
+    js = "var D5=" + json.dumps(D5, separators=(",", ":")) + ";" + V5_JS
+    html = html[:k] + js + html[k:]
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(html)
+    with open(os.path.join(OUT_DIR, "validation_report.json"), "w") as f:
+        json.dump(clean({"asof": D5["mkt"], "validation": val, "signal_audit": aud}), f, indent=1)
+    df.drop(columns=[x for x in ["spark", "dm", "news"] if x in df]).to_csv(os.path.join(OUT_DIR, "rs_ratings.csv"), index=False)
+    print(f"v5 layer: {time.time() - t0:.0f}s · top {len(top)} · {len(ign)} groups · {len(arch_all)} history days")
+    return df, gdf, path
+
+
+# relabel table buttons and fix two outdated notes in the v4 pages
+V4_JS_A = (V4_JS_A.replace('data-k="${key}">Copy</button>', 'data-k="${key}">Copy tickers</button>')
+           .replace('data-k="${key}">Finviz</button>', 'data-k="${key}">Open all in Finviz</button>')
+           .replace("window.open('https://finviz.com/screener.ashx?v=211&t='+tk.slice(0,100).join(','),'_blank');", "fvOpen(tk);"))
+V4_JS_B = (V4_JS_B.replace("HVE = highest volume in the available ~3-year history (true all-time history not available)",
+                           "HVE = highest volume in the downloaded ~2-year window (true all-time history not available)")
+           .replace("HVLE needs earnings dates: N/A.", "HVLE: see Earnings &amp; News."))
