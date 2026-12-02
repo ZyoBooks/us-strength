@@ -1,3 +1,28 @@
+# ================================================================== research guard: store only finished sessions
+_v4_record_signals = record_signals
+
+
+def record_signals(df, asof, regime_state, themes):
+    """Signals and daily snapshots are stored only once the US session has closed (16:15 New York).
+    A run during market hours still shows results, but nothing is written to the research database."""
+    global RESEARCH_DIR, SIG_FILE
+    try:
+        from zoneinfo import ZoneInfo
+        now = dt.datetime.now(ZoneInfo("America/New_York"))
+        partial = asof.date() == now.date() and now.hour * 60 + now.minute < 16 * 60 + 15
+    except Exception:
+        partial = False
+    if partial:
+        print("US session not finished: today's signals/snapshot are NOT stored (intraday prices).")
+        import tempfile
+        import shutil
+        tmp = tempfile.mkdtemp()
+        if os.path.exists(SIG_FILE):
+            shutil.copy(SIG_FILE, os.path.join(tmp, "signals.csv"))
+        RESEARCH_DIR, SIG_FILE = tmp, os.path.join(tmp, "signals.csv")
+    return _v4_record_signals(df, asof, regime_state, themes)
+
+
 # ================================================================== run
 if __name__ == "__main__":
     main()
