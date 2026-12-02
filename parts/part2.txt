@@ -1,0 +1,181 @@
+    if np.isnan(score) or len(u) == 0:
+        return None
+    return int(round(1 + 98 * np.searchsorted(u, score) / len(u)))
+
+
+def zscore(s, w):
+    return (s - s.rolling(w).mean()) / s.rolling(w).std()
+
+
+def rrg(series, bench, tail=7):
+    w = series.resample("W-FRI").last().dropna()
+    b = bench.resample("W-FRI").last().reindex(w.index)
+    rs = (w / b).ewm(span=3, adjust=False).mean()          # smoothed relative strength
+    ratio = 100 * rs / rs.rolling(26).mean()                 # RS-Ratio: RS vs its 6-month average
+    rsm = ratio.ewm(span=3, adjust=False).mean()
+    mom = 100 * rsm / rsm.shift(4)                           # RS-Momentum: 4-week rate of change
+    pts = pd.DataFrame({"x": ratio, "y": mom}).dropna().tail(tail)
+    return [[round(float(x), 2), round(float(y), 2)] for x, y in pts.values]
+
+
+def phase(pt):
+    if not pt:
+        return "n/a"
+    x, y = pt
+    return ("Leading" if x >= 100 and y >= 100 else "Improving" if y >= 100
+            else "Weakening" if x >= 100 else "Lagging")
+
+
+def clean(o):
+    if isinstance(o, dict):
+        return {k: clean(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [clean(v) for v in o]
+    if isinstance(o, (np.floating, float)):
+        return None if (math.isnan(o) or math.isinf(o)) else round(float(o), 4)
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.bool_,)):
+        return bool(o)
+    return o
+
+
+# ================================================================== stocks
+def compute_stocks(u, o, h, l, c, v):
+    tick = [t for t in u.ticker if t in c.columns and c[t].notna().sum() >= 260]
+    o, h, l, c, v = o[tick].ffill(), h[tick].ffill(), l[tick].ffill(), c[tick].ffill(), v[tick].fillna(0)
+
+    scores = {off: weighted_score(c, off) for off in sorted(set([0, 21] + list(PERIODS.values())))}
+    last = c.iloc[-1]
+    r = lambda n: (last / c.iloc[-1 - n] - 1) * 100
+    sma50, sma150, sma200 = c.rolling(50).mean(), c.rolling(150).mean(), c.rolling(200).mean()
+    ema21 = c.ewm(span=21, adjust=False).mean()
+    avgv50 = v.rolling(50).mean()
+    hi52, lo52 = h.iloc[-252:].max(), l.iloc[-252:].min()
+
+    df = pd.DataFrame(index=tick)
+    df["price"] = last
+    df["chg_1d_%"] = r(1)
+    df["ret_1m_%"], df["ret_3m_%"], df["ret_6m_%"], df["ret_12m_%"] = r(21), r(63), r(126), r(252)
+    df["RS"] = pct_rank_1_99(scores[0]).astype(int)
+    df["RS_1m_ago"] = pct_rank_1_99(scores[21])
+    df["RS_change"] = df["RS"] - df["RS_1m_ago"]
+    df["momentum"] = pct_rank_1_99(df["ret_1m_%"])
+    df["%_from_52w_high"] = (last / hi52 - 1) * 100
+    df["vs_50dma_%"] = (last / sma50.iloc[-1] - 1) * 100
+    df["avg_dollar_vol_M"] = avgv50.iloc[-1] * last / 1e6
+    df["vol_ratio"] = v.iloc[-1] / avgv50.iloc[-1]
+
+    # ---- classic scans
+    df["trend_template"] = ((last > sma150.iloc[-1]) & (last > sma200.iloc[-1]) &
+                            (sma150.iloc[-1] > sma200.iloc[-1]) & (sma200.iloc[-1] > sma200.iloc[-22]) &
+                            (sma50.iloc[-1] > sma150.iloc[-1]) & (last > sma50.iloc[-1]) &
+                            (last >= lo52 * 1.30) & (last >= hi52 * 0.75) & (df.RS >= 70))
+    df["new_52w_high"] = c.iloc[-1] >= c.iloc[-252:].max()
+    df["near_52w_high"] = df["%_from_52w_high"] >= -5
+    up = c.diff()
+    down_vol = v.where(up < 0).iloc[-11:-1].max()
+    df["pocket_pivot"] = (up.iloc[-1] > 0) & (v.iloc[-1] > down_vol) & (last > sma50.iloc[-1])
+    rng15 = h.iloc[-15:].max() / l.iloc[-15:].min() - 1
+    df["darvas_box"] = (rng15 < 0.12) & (last >= hi52 * 0.90)
+
+    def rg(a, b):
+        return h.iloc[a:b].max() / l.iloc[a:b].min() - 1
+    r1, r2, r3 = rg(-45, -30), rg(-30, -15), rg(-15, None)
+    df["vcp"] = ((r1 > r2) & (r2 > r3) & (r3 < 0.10) & (v.iloc[-10:].mean() < avgv50.iloc[-1] * 0.8) &
+                 (last > sma50.iloc[-1]) & (last >= hi52 * 0.85))
+    df["extended"] = df["vs_50dma_%"] > 25
+
+    # ---- breakout tracker
+    pivot = h.shift(1).rolling(30).max()
+    brk = (c > pivot) & (c.shift(1) <= pivot.shift(1)) & (v >= 1.4 * avgv50.shift(1))
+    recent = brk.iloc[-10:]
+    status, base_txt, bvol, piv_used = {}, {}, {}, {}
+    rng30 = h.iloc[-31:-1].max() / l.iloc[-31:-1].min() - 1
+    for t in tick:
+        hits = np.where(recent[t].values)[0]
+        if len(hits):
+            k = len(c) - 10 + hits[-1]           # row of the latest breakout
+            ago = len(c) - 1 - k
+            p = pivot[t].iloc[k]
+            bv = v[t].iloc[k] / avgv50[t].iloc[k - 1]
+            vs_p = (last[t] / p - 1) * 100
+            piv_used[t], bvol[t] = p, bv
+            if ago == 0:
+                status[t] = "Just broke out"
+                base_txt[t] = f"Broke out today · {bv:.1f}× vol"
+            elif last[t] >= p * 0.97:
+                status[t] = "Holding"
+                base_txt[t] = f"Broke out {ago}d ago · {vs_p:+.1f}% vs pivot"
+            else:
+                status[t] = "Failed"
+                base_txt[t] = f"Broke out {ago}d ago · back {vs_p:.1f}% below pivot"
+        else:
+            p = pivot[t].iloc[-1]
+            piv_used[t] = p
+            if (df.at[t, "RS"] >= 50 and rng30[t] <= 0.20 and last[t] >= p * 0.90
+                    and last[t] > sma50[t].iloc[-1]):
+                status[t] = "Basing"
+                base_txt[t] = f"30d base · range {rng30[t] * 100:.0f}% · {(last[t] / p - 1) * 100:.1f}% to pivot"
+    df["status"] = pd.Series(status)
+    df["base"] = pd.Series(base_txt)
+    df["breakout_vol"] = pd.Series(bvol)
+    df["pivot_px"] = pd.Series(piv_used)
+    df["near_breakout"] = (df.status == "Basing") & (df.price >= df["pivot_px"] * 0.97)
+    df["breakout_today"] = df.status == "Just broke out"
+
+    df = df.join(u.set_index("ticker")[["name", "sector", "industry", "index"]])
+    df.index.name = "ticker"
+    df = df.reset_index().sort_values("RS", ascending=False).reset_index(drop=True)
+    return df, scores, (o, h, l, c, ema21, sma50)
+
+
+# ================================================================== groups
+def group_series(c, members, min_n=3):
+    m = [t for t in members if t in c.columns]
+    if len(m) < min_n:
+        return None, m
+    r = c[m].pct_change(fill_method=None).mean(axis=1, skipna=True).fillna(0)
+    return 100 * (1 + r).cumprod(), m
+
+
+def compute_groups(u, c_all, stock_scores, themes, stocks_df):
+    bench = c_all[BENCH].ffill()
+    groups = []
+    rs_map = stocks_df.set_index("ticker")["RS"]
+
+    def add(kind, name, series, members):
+        s = series.dropna()
+        if len(s) < 260:
+            return
+        g = {"kind": kind, "name": name, "n": len(members)}
+        for lbl, off in [("score", 0)] + [(f"score_{k}", o) for k, o in PERIODS.items()]:
+            g[lbl] = weighted_score(s.to_frame("x"), off)["x"]
+        g["RS"] = rs_vs_universe(g["score"], stock_scores[0].values)
+        g["RS_1w"] = rs_vs_universe(g["score_1W"], stock_scores[5].values)
+        g["dRS"] = None if g["RS"] is None or g["RS_1w"] is None else g["RS"] - g["RS_1w"]
+        last = s.iloc[-1]
+        for k, n in [("r1m", 21), ("r3m", 63), ("r6m", 126)]:
+            g[k] = (last / s.iloc[-1 - n] - 1) * 100
+        g["tail"] = rrg(s, bench)
+        g["phase"] = phase(g["tail"][-1] if g["tail"] else None)
+        top = [t for t in members if t in rs_map.index]
+        g["top"] = sorted(top, key=lambda t: -rs_map[t])[:6]
+        groups.append(g)
+
+    for etf, sec in SECTOR_ETFS.items():
+        if etf in c_all.columns:
+            add("Sectors", sec, c_all[etf].ffill(), list(u.ticker[u.sector == sec]))
+    for ind, members in u.dropna(subset=["industry"]).groupby("industry")["ticker"]:
+        s, m = group_series(c_all, list(members), min_n=4)
+        if s is not None:
+            add("Industries", ind, s, m)
+    for name, members in themes.items():
+        s, m = group_series(c_all, members, min_n=3)
+        if s is not None:
+            add("Themes", name, s, m)
+
+    # rank changes for "Where money is moving"
+    gdf = pd.DataFrame(groups)
+    for kind in gdf.kind.unique():
+        k = gdf.kind == kind
