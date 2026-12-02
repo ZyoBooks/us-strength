@@ -1,0 +1,108 @@
+# ================================================================== v4 research database (signal study)
+RESEARCH_DIR = os.environ.get("RESEARCH_DIR", "research")
+SIG_FILE = os.path.join(RESEARCH_DIR, "signals.csv")
+SCAN_NAMES = {"A": "Emerging Leaders", "B": "Established Leaders", "C": "Hidden Leaders", "D": "Explosive Demand",
+              "E": "Five-Star Setup", "F": "Post-Gap Tight Base", "G": "Momentum Burst", "H": "Theme Re-Ignition",
+              "I": "Deteriorating Leaders", "EP": "Episodic Pivot (new)"}
+HORIZONS = [1, 3, 5, 10, 20, 60]
+
+
+def record_signals(df, asof, regime_state, themes):
+    """Append today's scanner hits. Rows already stored for a date are never rewritten."""
+    os.makedirs(RESEARCH_DIR, exist_ok=True)
+    old = pd.read_csv(SIG_FILE) if os.path.exists(SIG_FILE) else pd.DataFrame()
+    d = asof.strftime("%Y-%m-%d")
+    if len(old) and (old["date"] == d).any():
+        return old
+    tmap = {}
+    for n, m in themes.items():
+        for t in m:
+            tmap.setdefault(t, []).append(n)
+    rows = []
+    for _, s in df.iterrows():
+        codes = list(s["pre"] or [])
+        if s.get("ep_state") == "New" and (s.get("avg_dollar_vol_M") or 0) >= 5:
+            codes.append("EP")
+        momo = (s.get("adr20") or 0) >= 4 and (s.get("adv20") or 0) >= 10
+        for k in codes:
+            if k in ("E", "G") and not momo:
+                continue
+            rows.append({"date": d, "ticker": s.ticker, "scanner": k, "close": s.price, "low": s.get("low_today"),
+                         "RS": s.RS, "dRS20": s.dRS20, "rs_accel": s.rs_accel, "demand": s.demand, "tight": s.tight,
+                         "adr20": s.adr20, "hv1": bool(s.hv1 or s.hve), "leader": s.leader, "industry": s.industry,
+                         "themes": "|".join(tmap.get(s.ticker, [])), "regime": regime_state, "version": 4})
+    new = pd.concat([old, pd.DataFrame(rows)], ignore_index=True)
+    new.to_csv(SIG_FILE, index=False)
+    return new
+
+
+def follow_through(sig, c, h, l):
+    if not len(sig):
+        return sig, {}
+    idx = {d.strftime("%Y-%m-%d"): i for i, d in enumerate(c.index)}
+    N = len(c.index)
+    out = []
+    for _, s in sig.iterrows():
+        i, t = idx.get(s.date), s.ticker
+        r = s.to_dict()
+        if i is None or t not in c:
+            out.append(r)
+            continue
+        C, Hh, Ll = c[t].values, h[t].values, l[t].values
+        e = C[i]
+        stop = Ll[i] if Ll[i] == Ll[i] and Ll[i] < e else np.nan
+        for k in HORIZONS:
+            r[f"D{k}"] = (C[i + k] / e - 1) * 100 if i + k < N else np.nan
+        j = min(N, i + 21)
+        done = i + 20 < N
+        if j > i + 1:
+            if done:
+                r["MFE20"] = (np.nanmax(Hh[i + 1:j]) / e - 1) * 100
+                r["MAE20"] = (np.nanmin(Ll[i + 1:j]) / e - 1) * 100
+            if stop == stop and i + 10 < N:
+                r["fail"] = bool(np.nanmin(Ll[i + 1:i + 11]) < stop)
+            if stop == stop:
+                risk = e - stop
+                stopped = np.nanmin(Ll[i + 1:j]) <= stop
+                if done or stopped:
+                    r["stopped"] = bool(stopped)
+                    r["R20"] = -1.0 if stopped else (C[i + 20] - e) / risk
+                    r["maxR"] = (np.nanmax(Hh[i + 1:j]) - e) / risk
+        out.append(r)
+    return pd.DataFrame(out), True
+
+
+def signal_stats(ft):
+    if not len(ft) or "D1" not in ft:
+        return []
+    f = ft.copy()
+    f["rs_b"] = pd.cut(f.RS, [0, 70, 80, 90, 100], labels=["<70", "70-79", "80-89", "90+"]).astype(str)
+    f["accel_b"] = np.where(f.rs_accel > 0, "accelerating", "decelerating")
+    f["adr_b"] = pd.cut(f.adr20, [0, 3, 5, 8, 999], labels=["<3%", "3-5%", "5-8%", "8%+"]).astype(str)
+    f["tight_b"] = pd.cut(f.tight, [-1, 40, 70, 101], labels=["loose", "medium", "tight"]).astype(str)
+    f["demand_b"] = pd.cut(f.demand, [-1, 40, 70, 101], labels=["low", "medium", "high"]).astype(str)
+    f["hv"] = np.where(f.hv1.astype(str) == "True", "HV1/HVE", "no HV")
+    res = []
+    for dim in ["scanner", "regime", "rs_b", "accel_b", "adr_b", "tight_b", "demand_b", "hv"]:
+        keys = ["scanner"] if dim == "scanner" else ["scanner", dim]
+        for key, g in f.groupby(keys):
+            key = key if isinstance(key, tuple) else (key,)
+            sc, val = key[0], key[-1]
+            row = {"dim": dim, "scanner": sc, "value": str(val), "n": len(g), "days": g.date.nunique()}
+            for k in HORIZONS:
+                x = g[f"D{k}"].dropna() if f"D{k}" in g else pd.Series(dtype=float)
+                row[f"n{k}"], row[f"avg{k}"], row[f"med{k}"] = len(x), x.mean(), x.median()
+                row[f"pos{k}"] = (x > 0).mean() * 100 if len(x) else np.nan
+            for k in ["MFE20", "MAE20", "R20", "maxR"]:
+                row[k] = g[k].mean() if k in g else np.nan
+            for k in ["fail", "stopped"]:
+                row[k] = g[k].dropna().astype(float).mean() * 100 if k in g else np.nan
+            if "R20" in g:
+                R = g.R20.dropna()
+                row["win"] = (R > 0).mean() * 100 if len(R) else np.nan
+                row["avgW"], row["avgL"] = R[R > 0].mean(), R[R <= 0].mean()
+                row["exp"] = R.mean() if len(R) else np.nan
+                for m in [3, 5, 10]:
+                    row[f"r{m}"] = (g.maxR.dropna() >= m).mean() * 100 if "maxR" in g else np.nan
+            res.append(row)
+    return res
