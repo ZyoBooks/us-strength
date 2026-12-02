@@ -1,0 +1,174 @@
+V5_JS = r"""
+/* ================= v5: daily action, confluence, what's new, ignition, history, validation ================= */
+document.head.insertAdjacentHTML('beforeend',`<style>
+.cfb{display:inline-block;min-width:22px;text-align:center;border-radius:6px;font-size:10px;font-weight:700;padding:2px 4px;margin:1px}
+.cf1{background:#10261b;color:var(--g)}.cf0{background:#2a1312;color:var(--r)}.cfu{background:var(--chip);color:var(--mut)}
+.cand{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:10px 0}.cand ul{margin:4px 0 0;padding-left:18px}.cand li{margin:2px 0;font-size:13px}
+.secH{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin:18px 0 6px}.secH h3{margin:0}
+.tkc{display:inline-block;background:var(--chip);border-radius:7px;padding:2px 7px;margin:2px;font-size:12px;color:var(--txt);text-decoration:none}
+.stI{font-weight:700;border-radius:7px;padding:1px 7px;font-size:12px;white-space:nowrap}
+.s-Ignition{background:#2a2110;color:var(--a)}.s-Expanding,.s-Leading{background:#10261b;color:var(--g)}.s-Building{background:#132033;color:#8fb4ef}.s-Quiet{background:var(--chip);color:var(--mut)}.s-Weak{background:#2a1312;color:var(--r)}
+.PASS{color:var(--g);font-weight:700}.FAIL{color:var(--r);font-weight:700}.WARN{color:var(--a);font-weight:700}.NA{color:var(--mut);font-weight:700}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:2px;background:var(--chip)}.dot.on{background:var(--g)}
+.actcard{margin:0 12px;border:1px solid #2c4a7a;background:#0f1a2b;border-radius:14px;padding:12px;cursor:pointer}
+details.smp summary{cursor:pointer;color:var(--mut);font-size:12px}
+</style>`);
+var CK=D5.cf_keys,CN=D5.cf_names,CAB={theme:'Thm',rs:'RS',accel:'Acc',demand:'Dem',catalyst:'Cat',tight:'Tgt',adr:'ADR',liq:'Liq',sma50:'50'};
+D.stocks.forEach(s=>{const x=D5.cf[s.ticker];if(x){[s.cf,s.cf_n,s.cf_f,s.cf_u,s.cf_grp,s.cf_grp_rs,s.cf_cat]=x}});
+Object.assign(D.charts,D5.charts||{});
+var esc5=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function copyTk(tk){navigator.clipboard?.writeText(tk.join(',')).then(()=>toast('Copied '+tk.length+' tickers'),()=>toast('Copy failed'))}
+function fvOpen(tk){if(!tk.length)return toast('No tickers');window.open('https://finviz.com/screener.ashx?v=211&t='+tk.slice(0,100).join(','),'_blank');if(tk.length>100)toast('Finviz opened the first 100 of '+tk.length+' · use Copy for all')}
+var btns=tk=>`<span style="display:inline-flex;gap:6px;flex-wrap:wrap"><button class="chip" data-act="copy" data-tks="${tk.join(',')}">Copy tickers</button><button class="chip" data-act="fv" data-tks="${tk.join(',')}">Open all in Finviz</button></span>`;
+document.addEventListener('click',e=>{const b=e.target.closest('[data-tks]');if(!b)return;const tk=b.dataset.tks.split(',').filter(Boolean);if(!tk.length)return toast('No tickers');b.dataset.act==='copy'?copyTk(tk):fvOpen(tk)});
+var chips=a=>a&&a.length?a.map(t=>`<a class="tkc" href="https://finviz.com/quote.ashx?t=${t}" target="_blank">${t}${S[t]?' <span class="mut">'+S[t].RS+'</span>':''}</a>`).join(''):'<span class="mut">none</span>';
+function cfBadges(s){if(!s.cf)return'<span class="mut">–</span>';return CK.map((k,i)=>{const v=s.cf[i];return `<span class="cfb ${v==='1'?'cf1':v==='0'?'cf0':'cfu'}" title="${CN[k]}: ${v==='1'?'pass':v==='0'?'not passed':'cannot verify'}">${CAB[k]}</span>`}).join('')}
+function why(s){const v=k=>s.cf?s.cf[CK.indexOf(k)]:'-',r2=(x,d=1)=>x==null?'–':(+x).toFixed(d);
+  const T={theme:()=>s.cf_grp?`${esc5(s.cf_grp)} · median RS ${s.cf_grp_rs}`:'not in any theme/industry with ≥3 liquid members',
+    rs:()=>`RS ${s.RS}`,accel:()=>`RS Δ20D ${fmt(s.dRS20,0)} · accel ${fmt(s.rs_accel,0)}${s.rl_nh63?' · RS line at 63D high':''}`,
+    demand:()=>`${s.hve?'HVE':s.hv1?'HV1':'no HVE/HV1'} (5D) · up/down vol ${r2(s.ud_vol50,2)} · vol 20D/50D ${s.avgv50?r2(s.avgv20/s.avgv50,2):'–'}`,
+    catalyst:()=>s.cf_cat?esc5(s.cf_cat):v('catalyst')==='-'?'no price catalyst; headlines not checked':'no price catalyst and no catalyst keyword in recent headlines',
+    tight:()=>`Tightness ${s.tight??'–'} · ${fmt(s.d_hi20)}% from 20D high`,adr:()=>`ADR20 ${r2(s.adr20)}%`,
+    liq:()=>`price $${r2(s.price,2)} · $${r2(s.adv20,0)}M/day`,sma50:()=>`${fmt(s.d_sma50)}% vs SMA50`};
+  return CK.map(k=>({k,v:v(k),t:T[k]()}))}
+function candCard(s,i){const w=why(s),g=x=>w.filter(r=>r.v===x);const ed=s.days_to_earn;
+  const li=a=>a.map(r=>`<li><b>${CN[r.k]}</b> — ${r.t}</li>`).join('');
+  return `<div class="cand"><div style="display:flex;justify-content:space-between;gap:8px"><div><span class="mut">${i+1}</span> <b style="font-size:17px">${s.ticker}</b> <span class="star" data-w="${s.ticker}">${WL.has(s.ticker)?'★':'☆'}</span>
+   <div class="mut" style="font-size:12px">${esc5(s.name||'')} · ${esc5(s.industry||s.sector||'')}</div></div><div style="text-align:right"><b>${s.price?.toFixed(2)}</b> <span class="${pc(s['chg_1d_%'])}">${fmt(s['chg_1d_%'],2)}%</span><div style="margin-top:2px">${rsB(s.RS)} <b>${s.cf_n}/9</b></div></div></div>
+   <div style="margin:6px 0">${cfBadges(s)}</div>
+   ${ed!=null&&ed>=0&&ed<=7?`<div class="banner YELLOW" style="margin:6px 0;cursor:default">⚠ Earnings in ${ed} day(s) (${s.next_earn}) — gap risk</div>`:''}
+   <div style="font-size:12px"><span class="up">✓ ${g('1').map(r=>CN[r.k]).join(' · ')}</span>${g('0').length?`<br><span class="dn">✗ ${g('0').map(r=>CN[r.k]).join(' · ')}</span>`:''}${g('-').length?`<br><span class="mut">? ${g('-').map(r=>CN[r.k]).join(' · ')}</span>`:''}</div>
+   <details class="smp" style="margin-top:6px"><summary>Reasons with values${D.charts[s.ticker]?' + chart':''}</summary>${D.charts[s.ticker]?candles(s.ticker):''}
+   <div style="font-size:12px;color:var(--g);margin-top:6px">✓ PASSED (${g('1').length})</div><ul>${li(g('1'))}</ul>
+   ${g('0').length?`<div style="font-size:12px;color:var(--r);margin-top:6px">✗ NOT PASSED (${g('0').length})</div><ul>${li(g('0'))}</ul>`:''}
+   ${g('-').length?`<div style="font-size:12px;color:var(--mut);margin-top:6px">? CANNOT VERIFY YET (${g('-').length}) — not counted as pass or fail</div><ul class="mut">${li(g('-'))}</ul>`:''}</details>
+   <div class="mut lnk" style="font-size:11px;margin-top:6px"><a href="https://finviz.com/quote.ashx?t=${s.ticker}" target="_blank">Finviz</a> · <a href="https://www.tradingview.com/chart/?symbol=${s.ticker}" target="_blank">TradingView</a></div></div>`}
+/* ---- market clock (New York) ---- */
+var HOL={'2026-01-01':'New Year','2026-01-19':'MLK Day','2026-02-16':'Presidents Day','2026-04-03':'Good Friday','2026-05-25':'Memorial Day','2026-06-19':'Juneteenth','2026-07-03':'Independence Day','2026-09-07':'Labor Day','2026-11-26':'Thanksgiving','2026-12-25':'Christmas',
+ '2027-01-01':'New Year','2027-01-18':'MLK Day','2027-02-15':'Presidents Day','2027-03-26':'Good Friday','2027-05-31':'Memorial Day','2027-06-18':'Juneteenth','2027-07-05':'Independence Day','2027-09-06':'Labor Day','2027-11-25':'Thanksgiving','2027-12-24':'Christmas'};
+var EARLY={'2026-11-27':1,'2026-12-24':1,'2027-11-26':1};
+function mktNow(){const o={};new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour12:false,weekday:'short',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}).formatToParts(new Date()).forEach(x=>o[x.type]=x.value);
+  const d=`${o.year}-${o.month}-${o.day}`,m=(+o.hour%24)*60+ +o.minute,t=`${o.hour%24}:${o.minute} New York`,cl=EARLY[d]?780:960;
+  if(o.weekday==='Sat'||o.weekday==='Sun')return['Closed · weekend',t,'r'];if(HOL[d])return['Closed · '+HOL[d],t,'r'];
+  if(m<240)return['Closed · overnight',t,'r'];if(m<570)return['Pre-market (4:00–9:30)',t,'a'];if(m<cl)return['Regular session OPEN'+(EARLY[d]?' · early close 13:00':''),t,'g'];if(m<1200)return['After hours (until 20:00)',t,'a'];return['Closed',t,'r']}
+var MK=D5.mkt,BAR={official:'Official close',intraday:'INTRADAY (not final)',premarket:'Pre-market placeholder'}[MK.bar]||MK.bar;
+function dataLine(){const n=mktNow();return `<div class="kv" style="grid-template-columns:1fr 1fr"><div>Data<b style="font-size:14px" class="${MK.bar==='official'?'up':'dn'}">${BAR} · ${MK.asof}</b></div><div>US market now<b style="font-size:14px;color:var(--${n[2]})">${n[0]}</b><span style="font-size:10px">${n[1]}</span></div></div>
+  <p class="note" style="margin:6px 0 0">Built ${MK.built_ny} New York (${MK.built_utc} UTC). Uses regular-session daily bars only (9:30–16:00 ET); pre-market and after-hours trades are not in any calculation.${MK.bar!=='official'?' <b class="dn">This build ran while the session was still open: prices are not final and nothing was stored in the research database.</b>':''}</p>`}
+(function(){if(MK.bar!=='official'){$('#asof').textContent='Intraday · '+D.asof_short;$('#asof').style.color='var(--a)';
+  $('#pg-home').insertAdjacentHTML('afterbegin',`<div class="banner YELLOW" style="margin-top:8px" onclick="openPg('val')">⚠ Intraday snapshot built ${MK.built_ny} New York — prices not final, not stored. Tap for details.</div>`)}})();
+/* ---- Finviz buttons on Home breakout tracker and Scans tab ---- */
+(function(){const a=$('#copytv');if(a){const b=el('button',{className:'chip',textContent:'Open all in Finviz'});b.onclick=()=>fvOpen(bkList.map(s=>s.ticker));a.after(b)}
+  const c=$('#sccopy');if(c){const b=el('button',{className:'chip',textContent:'Open all in Finviz'});b.onclick=()=>fvOpen(scList.map(s=>s.ticker));c.after(b)}})();
+/* ---- menu + home entry ---- */
+(function(){const g=document.querySelector('#pg-more .mgrid');const M=[['act','Daily Action','Start here · 10–15 min'],['conf','Confluence Scanner','9 conditions · Top 10'],['new',"What's New Today",'In / out · RS · themes'],
+  ['ign','Theme Ignition','Rank · breadth · volume'],['hist','History by Date','How early it found leaders'],['val','Data Validation','Formula checks · data status']];
+  g.insertAdjacentHTML('afterbegin',M.map(([k,t,d])=>`<button class="mbtn" data-m5="${k}" style="border-color:#2c4a7a">${t}<small>${d}</small></button>`).join(''));
+  g.querySelectorAll('[data-m5]').forEach(x=>x.onclick=()=>openPg(x.dataset.m5));
+  const nIg=(D5.ign||[]).filter(x=>x.kind==='Themes'&&x.status==='Ignition').length;
+  $('#pg-home').insertAdjacentHTML('afterbegin',`<div class="actcard" style="margin-top:8px" onclick="openPg('act')"><b>📋 Daily Action</b> <span class="mut">· start here</span><div class="mut" style="font-size:12px;margin-top:3px">${D5.top.length} confluence candidates · ${nIg} theme ignition · ${D5.new?Object.values(D5.new.entered).reduce((a,b)=>a+b.length,0)+' new scanner entries':'what\'s new starts after 2 days of history'}</div></div>`)})();
+/* ---- Daily Action ---- */
+var SCMAP={'Near breakout':'NB','Breakout today':'BO','VCP':'VCP','New 52-week high':'NH'};
+function scKey(n){return SCMAP[n]||(/^[A-I]\. /.test(n)?n[0]:null)}
+page('act','Daily Action');
+RENDER.act=()=>{const N=D5.new,top=D5.top.map(t=>S[t]).filter(Boolean),B=D.breadth||{};
+  const ig=(D5.ign||[]).filter(g=>['Ignition','Expanding','Building'].includes(g.status)).sort((a,b)=>(a.kind!==b.kind?(a.kind==='Themes'?-1:1):0)||b.k-a.k).slice(0,6);
+  const bo=D.stocks.filter(s=>LIQ(s)&&(s.breakout_today||s.near_breakout)&&momOK(s)).sort((a,b)=>(b.cf_n??0)-(a.cf_n??0)||b.RS-a.RS).slice(0,15);
+  const er=[...new Set([...D5.top,...WL])].map(t=>S[t]).filter(s=>s&&s.days_to_earn!=null&&s.days_to_earn>=0&&s.days_to_earn<=7);
+  let h=dataLine();
+  h+=Q?`<div class="banner ${Q.state}" style="margin:10px 0" onclick="openPg('mkt')"><b>Step 1 · Market: QQQ ${Q.state}</b> — ${Q.state==='GREEN'?'new long entries allowed':'watchlist only for new longs'} · above SMA50 ${fmt(B.a50,0,false)}% · 52W highs ${B.nh} / lows ${B.nl}</div>`:'';
+  h+=`<div class="secH"><h3>Step 2 · Theme Ignition</h3><button class="chip" onclick="openPg('ign')">All groups →</button></div>`+(ig.length?ig.map(g=>`<div style="display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)"><div><b>${esc5(g.name)}</b> <span class="mut" style="font-size:11px">${g.kind==='Themes'?'theme':'industry'}</span><div>${chips(g.top.slice(0,4))}</div></div><div style="text-align:right"><span class="stI s-${g.status}">${g.status}</span><div style="margin-top:4px">${g.checks.split('').map(x=>`<span class="dot ${x==='1'?'on':''}"></span>`).join('')}</div><div class="mut" style="font-size:11px">med RS ${g.med_rs}${g.med_rs20!=null?' (20D ago '+g.med_rs20+')':''}</div></div></div>`).join(''):'<p class="mut">No theme or industry is igniting today.</p>');
+  h+=`<div class="secH"><h3>Step 3 · Top ${top.length} Confluence Candidates</h3>${btns(D5.top)}</div><p class="note" style="margin:0">Ranked by number of conditions passed (of 9), then fewest failed, then RS. Must pass Liquidity and Price &gt; SMA50, and at least ${D5.top_min}. “Cannot verify” is shown separately and never counted as pass or fail. <a href="#" onclick="openPg('conf');return false" style="color:#8fb4ef">Rules & full list →</a></p>`;
+  h+=top.length?top.map(candCard).join(''):'<p class="mut">No stock passes the gates and ≥ '+D5.top_min+' conditions today.</p>';
+  h+=`<div class="secH"><h3>Step 4 · What's New</h3><button class="chip" onclick="openPg('new')">Details →</button></div>`;
+  if(N){const ent=Object.entries(N.entered).filter(([k,v])=>v.length&&k!=='HV'&&k!=='NH').sort((a,b)=>b[1].length-a[1].length);
+    h+=`<p class="note" style="margin:0">Compared with ${N.prev}${N.prev_source==='reconstructed'?' (reconstructed)':''}.</p>`+
+     (N.top_in.length?`<div style="margin:6px 0"><b>New in Top 10:</b> ${chips(N.top_in)}</div>`:'')+(N.themes.filter(t=>t.kind==='Theme').length?`<div style="margin:6px 0"><b>Themes changing status:</b> ${N.themes.filter(t=>t.kind==='Theme').slice(0,6).map(t=>`${esc5(t.name)} <span class="mut">${t.from}</span> → <span class="stI s-${t.to}">${t.to}</span>`).join(' · ')}</div>`:'')+
+     ent.slice(0,6).map(([k,v])=>`<div style="margin:6px 0"><b>${D5.scan_label[k]}</b> <span class="mut">+${v.length}</span><div>${chips(v.slice(0,12))}</div></div>`).join('')+
+     (N.rs_up.length?`<div style="margin:6px 0"><b>Biggest RS jumps</b><div>${chips(N.rs_up.slice(0,10).map(x=>x[0]))}</div></div>`:'')}
+  else h+='<p class="mut">Needs at least two stored days. History is being built automatically (see History by Date).</p>';
+  h+=`<div class="secH"><h3>Step 5 · Breakout Watch</h3>${btns(bo.map(s=>s.ticker))}</div><p class="note" style="margin:0">Broke out today or basing within 3% of the pivot, passing your momentum filter (Settings), sorted by confluence.</p>`+
+    (bo.length?`<div class="tw"><table><tr><th>Ticker</th><th>Status</th><th>Pivot</th><th>Conf.</th><th>RS</th><th>ADR</th></tr>${bo.map(s=>`<tr><td><b>${s.ticker}</b><div class="mut" style="font-size:10px">${esc5((s.industry||'').slice(0,20))}</div></td><td style="font-size:12px">${s.breakout_today?'<span class="up">Broke out</span>':'Near pivot'}</td><td>${s.pivot_px?.toFixed(2)??'–'}</td><td>${s.cf_n??'–'}/9</td><td>${rsB(s.RS)}</td><td>${fmt(s.adr20,1,false)}%</td></tr>`).join('')}</table></div>`:'<p class="mut">None today.</p>');
+  if(er.length)h+=`<div class="secH"><h3>⚠ Earnings within 7 days</h3></div><p class="note" style="margin:0">Top candidates and watchlist stocks reporting soon (dates from Yahoo, may be estimates).</p>${er.map(s=>`<span class="tkc">${s.ticker} · ${s.next_earn} (${s.days_to_earn}d)</span>`).join('')}`;
+  h+=`<div class="secH"><h3>All scanners today</h3></div><div class="mgrid">${SCANS.map(([n,d,f],i)=>{const c=D.stocks.filter(s=>liquid(s)&&f(s)).length,k=scKey(n),nw=N&&k&&N.entered[k]?N.entered[k].length:null;return `<button class="mbtn" data-sci="${i}" style="padding:10px">${esc5(n)}<small>${c} stocks${nw!=null?' · <span class="up">+'+nw+' new</span>':''}</small></button>`}).join('')}</div>`;
+  const V=D5.val||{};h+=`<div class="banner ${V.n_pass===V.n?'GREEN':'YELLOW'}" style="margin:14px 0 0" onclick="openPg('val')">Data checks: ${V.n_pass}/${V.n} PASS · tap for the validation report</div>`;
+  $('#act-body').innerHTML=h;$('#act-body').querySelectorAll('[data-sci]').forEach(x=>x.onclick=()=>{go('scan');showScan(+x.dataset.sci)})};
+/* ---- Confluence Scanner ---- */
+page('conf','Confluence Scanner');var cfMin=6,cfGate=true;
+RENDER.conf=()=>{$('#conf-body').innerHTML=`<div class="row" id="cfseg" style="margin:8px 0"></div><label class="mut" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="cfg" ${cfGate?'checked':''}> Require Liquidity + Price &gt; SMA50</label><div id="cft" style="margin-top:8px"></div>
+   <h3 style="margin:16px 0 6px">Conditions (all thresholds fixed and disclosed)</h3><div class="tw"><table>${CK.map(k=>`<tr><td><span class="cfb cf1">${CAB[k]}</span></td><td><b>${CN[k]}</b><div class="mut" style="font-size:12px">${esc5(D5.cf_rules[k])}</div></td></tr>`).join('')}</table></div>
+   <p class="note"><span class="cfb cf1">pass</span> <span class="cfb cf0">not passed</span> <span class="cfb cfu">cannot verify</span> — “cannot verify” means the input is missing (e.g. headlines not fetched, &lt;50 days of history, stock not in a group with ≥3 liquid members). It is listed separately and never counted as pass or fail. There is no weighted total score: the count of passed conditions is the only ranking number.</p>`;
+  const draw=()=>{$('#cfseg').innerHTML='';[9,8,7,6,5,0].forEach(n=>{const x=el('button',{className:'chip'+(n===cfMin?' on':''),textContent:n?'≥ '+n+' of 9':'All'});x.onclick=()=>{cfMin=n;draw()};$('#cfseg').append(x)});
+    const gi=CK.indexOf('liq'),si=CK.indexOf('sma50');
+    const rows=D.stocks.filter(s=>s.cf&&s.cf_n>=cfMin&&(!cfGate||(s.cf[gi]==='1'&&s.cf[si]==='1')));
+    table('#cft','conf',[cTk,{l:'Passed',f:'cf_n',h:r=>`<b>${r.cf_n}</b>/9`},{l:'Not passed',f:'cf_f'},{l:'Unverified',f:'cf_u'},{l:'Conditions',f:'cf',h:cfBadges,x:r=>r.cf},cRS,nc('Δ20D','dRS20',0),{l:'Group',f:'cf_grp',h:r=>`<span style="font-size:11px">${esc5(r.cf_grp||'–')}</span>`},{l:'ADR',f:'adr20'},{l:'Tight',f:'tight'},{l:'Earn in',f:'days_to_earn'},{l:'Catalyst',f:'cf_cat',h:r=>`<span style="font-size:11px">${esc5(r.cf_cat||'')}</span>`}],rows,{sort:1,name:'confluence_'+cfMin})};
+  $('#cfg').onchange=e=>{cfGate=e.target.checked;draw()};draw()};
+/* ---- What's New ---- */
+page('new',"What's New Today");
+RENDER.new=()=>{const N=D5.new;if(!N){$('#new-body').innerHTML='<p class="note">Needs at least two stored trading days. Reconstructed history is added automatically on each nightly run.</p>';return}
+  let h=`<p class="note">Today (${MK.asof}) compared with ${N.prev}${N.prev_source==='reconstructed'?' — previous day is <b>reconstructed</b> from prices (see History)':''}. Liquid stocks only (avg $ volume ≥ $5M).</p>`;
+  h+=`<div class="secH"><h3>Top 10 changes</h3></div><div><b class="up">In:</b> ${chips(N.top_in)}</div><div style="margin-top:4px"><b class="dn">Out:</b> ${chips(N.top_out)}</div>`;
+  h+=`<div class="secH"><h3>Themes & industries that changed status</h3></div>`+(N.themes.length?`<div class="tw"><table><tr><th>Group</th><th>From</th><th>To</th><th>Med RS</th><th>Checks</th></tr>${N.themes.slice(0,40).map(t=>`<tr><td><b>${esc5(t.name)}</b><div class="mut" style="font-size:10px">${t.kind}</div></td><td><span class="stI s-${t.from}">${t.from}</span></td><td><span class="stI s-${t.to}">${t.to}</span></td><td>${t.med_rs}</td><td>${t.k}/5</td></tr>`).join('')}</table></div>`:'<p class="mut">No status changes.</p>');
+  h+=`<div class="secH"><h3>Entered / left each scanner</h3></div><div class="tw"><table><tr><th>Scanner</th><th>Entered</th><th>Left</th></tr>${Object.keys(N.entered).map(k=>`<tr><td><b>${D5.scan_label[k]}</b><div style="margin-top:4px">${btns(N.entered[k])}</div></td><td>${chips(N.entered[k].slice(0,25))}${N.entered[k].length>25?' <span class="mut">+'+(N.entered[k].length-25)+'</span>':''}</td><td>${chips(N.left[k].slice(0,25))}${N.left[k].length>25?' <span class="mut">+'+(N.left[k].length-25)+'</span>':''}</td></tr>`).join('')}</table></div>`;
+  h+=`<div class="secH"><h3>RS rising (≥ +5 pts in one day, RS ≥ 60)</h3>${btns(N.rs_up.map(x=>x[0]))}</div><div id="nwt"></div>`;
+  $('#new-body').innerHTML=h;table('#nwt','nwrs',[cTk,{l:'RS before',f:r=>r._b},{l:'RS now',f:'RS',h:r=>rsB(r.RS)},{l:'Change',f:r=>r._d,h:r=>sg(r._d,0)},nc('1D','chg_1d_%'),{l:'Conf.',f:'cf_n'}],
+    N.rs_up.map(x=>Object.assign({},S[x[0]]||{ticker:x[0]},{_b:x[1],_d:x[3]})),{sort:3,name:'rs_rising_today'})};
+/* ---- Theme Ignition ---- */
+page('ign','Theme Ignition Detector');var igK='Themes',igS='All';
+RENDER.ign=()=>{$('#ign-body').innerHTML=`<div class="row" id="igk" style="margin:8px 0"></div><div class="row" id="igs" style="margin:0 0 8px"></div><div id="igt"></div><div id="igm"></div>
+  <h3 style="margin:16px 0 6px">The 5 checks</h3><div class="tw"><table>${D5.ign_checks.map((c,i)=>`<tr><td><span class="dot on"></span></td><td><b>${c}</b><div class="mut" style="font-size:12px">${esc5(D5.ign_rules[i])}</div></td></tr>`).join('')}</table></div>
+  <p class="note"><b>Status:</b> Ignition = ≥3 checks and median RS 20 sessions ago was below 70 (new strength). Expanding = ≥3 checks, already strong. Leading = median RS ≥ 70 and ≥60% above SMA50. Building = 2 checks. Weak = median RS &lt; 40 and falling. Quiet = the rest. Liquid members only (avg $ volume ≥ $5M), groups with ≥ 3 liquid members.</p>`;
+  const draw=()=>{['Themes','Industries'].forEach((k,i)=>{if(!i)$('#igk').innerHTML='';const x=el('button',{className:'chip'+(k===igK?' on':''),textContent:k});x.onclick=()=>{igK=k;draw()};$('#igk').append(x)});
+    $('#igs').innerHTML='';['All','Ignition','Expanding','Building','Leading','Quiet','Weak'].forEach(k=>{const x=el('button',{className:'chip'+(k===igS?' on':''),textContent:k+' '+(D5.ign||[]).filter(g=>g.kind===igK&&(k==='All'||g.status===k)).length});x.onclick=()=>{igS=k;draw()};$('#igs').append(x)});
+    const rows=(D5.ign||[]).filter(g=>g.kind===igK&&(igS==='All'||g.status===igS)).map(g=>Object.assign(g,{ticker:null}));
+    table('#igt','ign',[{l:'Group',f:'name',h:r=>`<a href="#" data-ig="${esc5(r.name)}" style="color:var(--txt)"><b>${esc5(r.name)}</b></a><div class="mut" style="font-size:10px">${r.n} liquid</div>`},{l:'Status',f:'status',h:r=>`<span class="stI s-${r.status}">${r.status}</span>`},{l:'Checks',f:'k',h:r=>r.checks.split('').map((x,i)=>`<span class="dot ${x==='1'?'on':''}" title="${D5.ign_checks[i]}"></span>`).join('')+' '+r.k},
+      {l:'Med RS',f:'med_rs',h:r=>rsB(r.med_rs)},{l:'20D ago',f:'med_rs20'},nc('ΔRS5','d5',1),nc('Rank Δ1W','rank_chg',0),{l:'>SMA20',f:'a20',h:r=>`${r.a20}%<span class="mut" style="font-size:10px"> (${r.a20_5??'–'}%)</span>`},{l:'Vol exp',f:'n_vol'},{l:'HV',f:'n_hv'},{l:'New Hi',f:'n_nh'},{l:'Top',f:r=>r.top.join(' '),h:r=>`<span style="font-size:11px">${r.top.slice(0,4).join(' ')}</span>`}],rows,{sort:2,name:'ignition_'+igK})};
+  $('#ign-body').onclick=e=>{const a=e.target.closest('[data-ig]');if(!a)return;e.preventDefault();const g={kind:igK,name:a.dataset.ig};const st=membersOf(g).map(t=>S[t]).filter(Boolean);
+    $('#igm').innerHTML=`<div class="card" style="margin:12px 0;padding:12px"><h3 style="margin:0 0 8px">${esc5(g.name)} · ${st.length} stocks</h3><div id="igmt"></div></div>`;
+    table('#igmt','igm',[cTk,cRS,nc('Δ5D','dRS5',0),nc('Δ20D','dRS20',0),{l:'HV',f:r=>r.hve?'HVE':r.hv1?'HV1':''},{l:'Vol20/50',f:r=>r.avgv50?+(r.avgv20/r.avgv50).toFixed(2):null},{l:'52wH',f:'new_52w_high'},{l:'>SMA20',f:'above20'},{l:'Conf.',f:'cf_n'}],st,{sort:1,name:g.name});$('#igm').scrollIntoView({behavior:'smooth'})};
+  draw()};
+/* ---- History by Date ---- */
+page('hist','History by Date');var HIDX=null,HC={};
+RENDER.hist=async()=>{const b=$('#hist-body'),Dd=D5.disc;
+  b.innerHTML=`<div class="ctl" style="margin:8px 0"><span class="mut">Date</span><select id="hsel"><option>Loading…</option></select></div><div id="hday"></div><div id="hdisc"></div>
+   <p class="note"><b>Live</b> days were recorded on the night of that close. <b>Reconstructed</b> days were recomputed later from prices ending on that day only (no future data), but use today's index members (stocks removed from the index since then are missing → survivorship bias), split/dividend-adjusted prices, and no news/earnings (Fresh Catalyst = price evidence only). Returns “since” use today's adjusted prices.${D5.backfill?` Backfill: ${D5.backfill.left} day(s) still to reconstruct (target ${D5.backfill.target}).`:''}</p>`;
+  try{if(!HIDX)HIDX=await (await fetch('hist/index.json',{cache:'no-cache'})).json()}catch(e){HIDX=[]}
+  if(!HIDX.length){$('#hsel').innerHTML='<option>No history yet</option>';$('#hday').innerHTML='<p class="note">History files appear after the next nightly run.</p>'}
+  else{$('#hsel').innerHTML=HIDX.map(([d,s])=>`<option value="${d}">${d} · ${s==='live'?'live':s==='reconstructed'?'reconstructed':s}</option>`).join('');$('#hsel').onchange=()=>showDay($('#hsel').value);showDay(HIDX[0][0])}
+  if(Dd){let h=`<div class="secH"><h3>How early were today's leaders flagged?</h3>${btns(Dd.stocks.map(x=>x.ticker))}</div><p class="note" style="margin:0">Today's liquid leaders (RS ≥ 90, Established/Emerging). “First flag” = earliest stored day (${Dd.first} → ${Dd.last}, ${Dd.n_days} days, ${Dd.n_live} live) it was in the Top 10, passed ≥ 7 of 9 conditions, or hit preset scanner A–H. A date equal to the first stored day means it was already flagged when history begins.</p><div id="hdt"></div>`;
+    h+=`<div class="secH"><h3>Themes: first Ignition/Building date</h3></div><div class="tw"><table><tr><th>Group</th><th>Now</th><th>First flagged</th><th>Median top-member return since</th></tr>${Dd.groups.slice(0,40).map(g=>`<tr><td><b>${esc5(g.name)}</b><div class="mut" style="font-size:10px">${g.kind}</div></td><td><span class="stI s-${g.status}">${g.status}</span></td><td>${g.first?g.first+' <span class="mut" style="font-size:10px">'+g.first_status+'</span>':'<span class="mut">not in stored history</span>'}</td><td>${g.ret_top==null?'–':sg(g.ret_top)+'%'}</td></tr>`).join('')}</table></div>`;
+    const Sm=Dd.summary||{};h+=`<div class="secH"><h3>Top 10 track record</h3></div><p class="note" style="margin:0">Average return of each day's Top 10 over the next 5 / 20 sessions vs SPY (close to close, equal weight). ${Sm.n5?`5D: ${Sm.avg5}% vs SPY ${Sm.spy5}% · beat SPY on ${Sm.beat5}% of ${Sm.n5} days.`:'Not enough days yet.'} ${Sm.n20?`20D: ${Sm.avg20}% vs SPY ${Sm.spy20}% · beat on ${Sm.beat20}% of ${Sm.n20} days.`:''} Small samples are not evidence of an edge.</p><div id="htt"></div>`;
+    $('#hdisc').innerHTML=h;
+    table('#hdt','hdisc',[{l:'Ticker',f:'ticker',h:r=>tkc(S[r.ticker]||r)},{l:'RS now',f:'RS',h:r=>rsB(r.RS)},{l:'Type',f:'leader'},{l:'First flag',f:'first_flag'},{l:'Top 10',f:'first_top'},{l:'≥7/9',f:'first_cf7'},{l:'Scanner',f:'first_scan'},{l:'RS≥80',f:'first_rs80'},nc('Since flag %','ret_since_flag'),nc('Since RS80 %','ret_since_rs80')],Dd.stocks,{sort:3,dir:1,name:'discovery'});
+    table('#htt','htrack',[{l:'Date',f:'date'},{l:'Source',f:'source'},{l:'Top',f:r=>r.top.join(' '),h:r=>`<span style="font-size:11px">${r.top.join(' ')}</span>`},nc('Avg 5D','avg5',2),nc('SPY 5D','spy5',2),{l:'Win 5D',f:'win5'},nc('Avg 20D','avg20',2),nc('SPY 20D','spy20',2),{l:'Win 20D',f:'win20'}],Dd.track,{sort:0,name:'top10_track'})}};
+async function showDay(d){const h=$('#hday');h.innerHTML='<p class="mut">Loading…</p>';let r=HC[d];
+  try{if(!r){r=await (await fetch('hist/'+d+'.json')).json();HC[d]=r}}catch(e){h.innerHTML='<p class="dn">Could not load '+d+'</p>';return}
+  const i=Object.fromEntries(r.cols.map((c,k)=>[c,k])),rows=Object.fromEntries(r.stocks.map(x=>[x[i.ticker],x])),N=r.new;
+  const live=r.source==='live';let o=`<div class="kv" style="grid-template-columns:repeat(3,1fr);margin:6px 0"><div>Source<b style="font-size:14px" class="${live?'up':''}">${live?'Live':'Reconstructed'}</b></div><div>QQQ<b style="font-size:14px"><span class="st ${r.regime}">${r.regime}</span></b></div><div>Above SMA50<b style="font-size:14px">${fmt(r.breadth?.a50,0,false)}%</b></div></div>`;
+  o+=`<div class="secH"><h3>Top ${r.top.length} that day</h3>${btns(r.top)}</div><div class="tw"><table><tr><th>Ticker</th><th>Close then</th><th>RS then</th><th>Passed</th><th>Since</th><th>RS now</th></tr>${r.top.map(t=>{const x=rows[t]||[];const cf=x[i.cf]||'';return `<tr><td><b>${t}</b></td><td>${x[i.price]??'–'}</td><td>${rsB(x[i.RS])}</td><td>${cf.split('1').length-1}/9</td><td>${r.since&&r.since[t]!=null?sg(r.since[t])+'%':'–'}</td><td>${S[t]?rsB(S[t].RS):'<span class="mut">n/a</span>'}</td></tr>`}).join('')}</table></div>`;
+  const gs=r.groups.filter(g=>['Ignition','Expanding','Building'].includes(g[5]));
+  o+=`<div class="secH"><h3>Igniting / building groups that day</h3></div>`+(gs.length?gs.slice(0,20).map(g=>`<div style="padding:5px 0;border-bottom:1px solid var(--line)"><b>${esc5(g[1])}</b> <span class="mut" style="font-size:10px">${g[0]==='T'?'theme':'industry'}</span> <span class="stI s-${g[5]}">${g[5]}</span> <span class="mut">med RS ${g[2]} · ${g[3]}/5</span></div>`).join(''):'<p class="mut">None.</p>');
+  if(N){const ent=Object.entries(N.entered).filter(([k,v])=>v.length);o+=`<div class="secH"><h3>New scanner entries that day</h3></div>`+(ent.length?ent.map(([k,v])=>`<div style="margin:4px 0"><b>${D5.scan_label[k]}</b> <span class="mut">+${v.length}</span><div>${chips(v.slice(0,15))}</div></div>`).join(''):'<p class="mut">None.</p>')}
+  h.innerHTML=o}
+/* ---- Data Validation ---- */
+page('val','Data Validation Report');
+RENDER.val=()=>{const V=D5.val||{checks:[]},A=D5.audit||{};
+  let h=dataLine()+`<div class="secH"><h3>Formula checks vs raw prices · ${V.n_pass}/${V.n} PASS</h3><a class="chip" href="validation_report.json" target="_blank" style="text-decoration:none">JSON</a></div><p class="note" style="margin:0">Each value is recomputed tonight by a separate, independent implementation directly from the downloaded daily bars and compared with what the app shows for every stock.</p>`;
+  h+=V.checks.map(c=>`<div style="padding:8px 0;border-bottom:1px solid var(--line)"><div style="display:flex;justify-content:space-between;gap:8px"><b>${esc5(c.name)}</b><span class="${c.status==='N/A'?'NA':c.status}">${c.status}</span></div><div class="mut" style="font-size:12px">${esc5(c.formula)}</div><div style="font-size:12px;margin-top:2px">${esc5(c.detail)}</div>${c.sample&&c.sample.length?`<details class="smp"><summary>sample (${c.sample.length})</summary><div style="font-size:11px">${c.sample.map(x=>esc5(x.join(' · '))).join('<br>')}</div></details>`:''}</div>`).join('');
+  h+=`<div class="secH"><h3>Follow-through tracker audit</h3></div>`;
+  if(!A.n)h+=`<p class="note">${esc5(A.note||'No signals stored yet.')}</p>`;
+  else{const ok=v=>v?'<span class="WARN">'+v+'</span>':'<span class="PASS">0</span>';
+    h+=`<div class="tw"><table><tr><td>Signals stored</td><td><b>${A.n}</b> over ${A.days} days (${A.first} → ${A.last})</td></tr><tr><td>By source</td><td>${Object.entries(A.by_source).map(([k,v])=>k+' '+v).join(' · ')}</td></tr>
+    <tr><td>Trading days without a stored run</td><td>${ok(A.gaps.length)} ${A.gaps.slice(0,10).join(', ')}</td></tr><tr><td>Days run but zero hits</td><td>${A.zero_days.length} ${A.zero_days.slice(0,10).join(', ')}</td></tr>
+    <tr><td>Duplicate rows</td><td>${ok(A.duplicates)}</td></tr><tr><td>Rows dated after the latest close</td><td>${ok(A.future_rows)}</td></tr>
+    <tr><td>Tickers that left the index (still tracked)</td><td>${A.n_left_universe} ${A.left_universe.slice(0,15).join(' ')}</td></tr><tr><td>Tickers with no recent price (delisted?)</td><td>${ok(A.n_no_price)} ${A.no_price.slice(0,15).join(' ')}</td></tr>
+    <tr><td>By scanner</td><td>${Object.entries(A.by_scanner).map(([k,v])=>k+' '+v).join(' · ')}</td></tr></table></div>`}
+  h+=`<p class="note"><b>How the tracker avoids bias.</b> Every stock that passes a preset scanner (A–I) or a new Episodic Pivot is written once per day after the official close, with the values it had that day; stored rows are never rewritten and intraday builds store nothing. Entry = that day's close, so no later data is used. Every ticker ever stored keeps being downloaded even after it leaves the S&amp;P indexes, so failures and delistings stay in the statistics (a delisted ticker with no price is listed above instead of being dropped silently). A night the build fails is filled on the next run from prices up to that day and flagged “reconstructed”. Reconstructed history and the classic scanners still use today's index members, so they carry some survivorship bias.</p>
+  <p class="note"><b>Timing.</b> The nightly build runs at 22:30 UTC (05:30 Bangkok) = 17:30 New York in winter / 18:30 in summer, after the 16:00 close. A manual run during US hours is labelled INTRADAY everywhere and is not stored. A run before 9:30 New York drops any placeholder bar for the new day. Market holidays 2026–2027 are built in; early-close days use 13:00.</p>`;
+  $('#val-body').innerHTML=h};
+"""
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
