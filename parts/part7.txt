@@ -1,0 +1,128 @@
+# ================================================================== v3 additions
+# Episodic pivots, RS line outperformance, scan chart view, theme RS = median of liquid members
+THEMES["Drones & Defence Tech"] = ["PLTR", "AVAV", "KTOS"]
+THEMES["AI Memory & Storage"] = ["MU", "WDC", "STX", "SNDK", "NTAP"]
+
+_v2_compute_stocks = compute_stocks
+
+
+def compute_stocks(u, o, h, l, c, v):
+    df, scores, series = _v2_compute_stocks(u, o, h, l, c, v)
+    tick = list(df.ticker)
+    O, H, L, C, V = o[tick].ffill(), h[tick].ffill(), l[tick].ffill(), c[tick].ffill(), v[tick].fillna(0)
+    avgv = V.rolling(50).mean().shift(1)
+    chg = C.pct_change(fill_method=None) * 100
+    gap = O > H.shift(1)
+    big = (chg >= 5) & (V >= 2 * avgv)
+    N = len(C)
+    ep = {}
+    for t in tick:
+        idx = np.where(big[t].values[-20:])[0]
+        if not len(idx):
+            continue
+        k = N - 20 + idx[-1]
+        ago = N - 1 - k
+        cm, last = C[t].iloc[k], C[t].iloc[-1]
+        st = ("New" if ago <= 1 else "Running" if last >= cm else
+              "Holding" if last >= L[t].iloc[k] else "Faded")
+        ep[t] = {"ep_date": C.index[k].strftime("%m-%d"), "ep_ago": int(ago),
+                 "ep_move": float(chg[t].iloc[k]), "ep_vol": float(V[t].iloc[k] / avgv[t].iloc[k]),
+                 "ep_gap": bool(gap[t].iloc[k]), "ep_since": float((last / cm - 1) * 100), "ep_state": st}
+    for key in ["ep_date", "ep_ago", "ep_move", "ep_vol", "ep_gap", "ep_since", "ep_state"]:
+        df[key] = df.ticker.map({t: d[key] for t, d in ep.items()})
+
+    # RS line = price / S&P 500, compared with its own 1-year average
+    bench = c[BENCH].ffill()
+    rsl = C.div(bench, axis=0)
+    df["rs_vs_avg"] = df.ticker.map((rsl.iloc[-1] / rsl.iloc[-252:].mean() - 1) * 100)
+    # Weinstein-style stage from the 150-day (30-week) average
+    s150 = C.rolling(150).mean()
+    slope = s150.iloc[-1] / s150.iloc[-21] - 1
+    last = C.iloc[-1]
+    stage = pd.Series("1 · Basing", index=C.columns)
+    stage[(last > s150.iloc[-1]) & (slope > 0.005)] = "2 · Advancing"
+    stage[(last > s150.iloc[-1]) & (slope <= 0.005)] = "3 · Topping"
+    stage[(last < s150.iloc[-1]) & (slope < -0.005)] = "4 · Declining"
+    df["stage"] = df.ticker.map(stage)
+    return df, scores, series
+
+
+_v2_chart_payload = chart_payload
+
+
+def chart_payload(df, series, max_per_status=80):
+    out, rng = _v2_chart_payload(df, series, max_per_status)
+    o, h, l, c, ema21, sma50 = series
+    liq = df[df.avg_dollar_vol_M >= 5]
+    want = list(liq[liq.ep_state.notna()].sort_values(["ep_ago", "ep_move"], ascending=[True, False]).ticker.head(60))
+    want += list(liq[liq.rs_vs_avg > 0].sort_values("rs_vs_avg", ascending=False).ticker.head(60))
+    for col in ["near_52w_high", "near_breakout", "vcp", "trend_template", "pocket_pivot", "darvas_box", "new_52w_high"]:
+        want += list(liq[liq[col].fillna(False).astype(bool)].ticker.head(40))
+    want += list(liq[(liq.RS >= 60) & (liq.RS_change >= 15)].sort_values("RS_change", ascending=False).ticker.head(40))
+    n = 126
+    for t in dict.fromkeys(want):
+        if t in out or t not in c.columns:
+            continue
+        out[t] = {
+            "o": o[t].iloc[-n:].round(2).tolist(), "h": h[t].iloc[-n:].round(2).tolist(),
+            "l": l[t].iloc[-n:].round(2).tolist(), "c": c[t].iloc[-n:].round(2).tolist(),
+            "e": ema21[t].iloc[-n:].round(2).tolist(), "s": sma50[t].iloc[-n:].round(2).tolist(),
+        }
+    return out, rng
+
+
+def theme_median_rs(gdf, df, scores, themes):
+    st = df.set_index("ticker")
+    rs1w = pct_rank_1_99(scores[5])
+    for i, g in gdf.iterrows():
+        if g["kind"] != "Themes":
+            continue
+        m = [t for t in themes.get(g["name"], []) if t in st.index and (st.at[t, "avg_dollar_vol_M"] or 0) >= 5]
+        if not m:
+            continue
+        rs_now = int(round(float(np.median(st.loc[m, "RS"]))))
+        prev = [rs1w[t] for t in m if t in rs1w.index and pd.notna(rs1w[t])]
+        rs_prev = int(round(float(np.median(prev)))) if prev else None
+        gdf.at[i, "RS"] = rs_now
+        gdf.at[i, "RS_1w"] = rs_prev
+        gdf.at[i, "dRS"] = None if rs_prev is None else rs_now - rs_prev
+        gdf.at[i, "n"] = len(m)
+        gdf.at[i, "top"] = sorted(m, key=lambda t: -st.at[t, "RS"])[:6]
+    return gdf
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    print("Computing stock metrics...")
+    df, scores, series = compute_stocks(u, o, h, l, c, v)
+    print("Computing sectors / industries / themes...")
+    gdf = compute_groups(u, c, scores, themes, df)
+    gdf["top"] = gdf["top"].astype(object)
+    gdf = theme_median_rs(gdf, df, scores, themes)
+    charts, chart_range = chart_payload(df, series)
+    asof = c.index[-1]
+
+    os.makedirs(OUT_DIR, exist_ok=True)
+    df.to_csv(os.path.join(OUT_DIR, "rs_ratings.csv"), index=False)
+    gdf.drop(columns=["tail"]).to_csv(os.path.join(OUT_DIR, "groups.csv"), index=False)
+
+    keep = ["ticker", "name", "sector", "industry", "price", "chg_1d_%", "ret_1m_%", "ret_3m_%",
+            "ret_6m_%", "RS", "RS_change", "momentum", "%_from_52w_high", "vs_50dma_%",
+            "avg_dollar_vol_M", "vol_ratio", "trend_template", "new_52w_high", "near_52w_high",
+            "pocket_pivot", "darvas_box", "vcp", "extended", "status", "base", "breakout_vol",
+            "near_breakout", "breakout_today", "ep_date", "ep_ago", "ep_move", "ep_vol", "ep_gap",
+            "ep_since", "ep_state", "rs_vs_avg", "stage"]
+    stocks = df[keep].astype(object).where(df[keep].notna(), None).to_dict("records")
+    groups = gdf.astype(object).where(gdf.notna(), None).to_dict("records")
+    prev = {p: (asof - pd.tseries.offsets.BDay(n)).strftime("%d %b") for p, n in PERIODS.items()}
+    data = clean({
+        "asof": asof.strftime("%d %b %Y"), "asof_short": asof.strftime("%d %b"), "prev": prev,
+        "demo": demo, "stocks": stocks, "groups": groups, "charts": charts, "chart_range": chart_range,
+    })
+    html = TEMPLATE.replace("__DATA__", json.dumps(data, separators=(",", ":")))
+    html = html.replace("</script></body>", SCAN_JS + "</script></body>")
+    path = os.path.join(OUT_DIR, "dashboard.html")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(html)
+    return df, gdf, path
+
+
