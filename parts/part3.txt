@@ -1,0 +1,120 @@
+        gdf.loc[k, "rank"] = gdf.loc[k, "score"].rank(ascending=False)
+        for p in PERIODS:
+            gdf.loc[k, f"rank_{p}"] = gdf.loc[k, f"score_{p}"].rank(ascending=False)
+    return gdf
+
+
+# ================================================================== output
+def chart_payload(df, series, max_per_status=80):
+    o, h, l, c, ema21, sma50 = series
+    want = []
+    for st in ["Just broke out", "Holding", "Failed", "Basing"]:
+        want += list(df[df.status == st].sort_values("RS", ascending=False).ticker.head(max_per_status))
+    want = list(dict.fromkeys(want + list(df.ticker.head(50))))
+    n = 126
+    out = {}
+    for t in want:
+        out[t] = {
+            "o": o[t].iloc[-n:].round(2).tolist(), "h": h[t].iloc[-n:].round(2).tolist(),
+            "l": l[t].iloc[-n:].round(2).tolist(), "c": c[t].iloc[-n:].round(2).tolist(),
+            "e": ema21[t].iloc[-n:].round(2).tolist(), "s": sma50[t].iloc[-n:].round(2).tolist(),
+        }
+    dates = [d.strftime("%d %b %Y") for d in c.index[-n:]]
+    return out, [dates[0], dates[-1]]
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    print("Computing stock metrics...")
+    df, scores, series = compute_stocks(u, o, h, l, c, v)
+    print("Computing sectors / industries / themes...")
+    gdf = compute_groups(u, c, scores, themes, df)
+    charts, chart_range = chart_payload(df, series)
+    asof = c.index[-1]
+
+    os.makedirs(OUT_DIR, exist_ok=True)
+    df.to_csv(os.path.join(OUT_DIR, "rs_ratings.csv"), index=False)
+    gdf.drop(columns=["tail"]).to_csv(os.path.join(OUT_DIR, "groups.csv"), index=False)
+
+    keep = ["ticker", "name", "sector", "industry", "price", "chg_1d_%", "ret_1m_%", "ret_3m_%",
+            "ret_6m_%", "RS", "RS_change", "momentum", "%_from_52w_high", "vs_50dma_%",
+            "avg_dollar_vol_M", "vol_ratio", "trend_template", "new_52w_high", "near_52w_high",
+            "pocket_pivot", "darvas_box", "vcp", "extended", "status", "base", "breakout_vol",
+            "near_breakout", "breakout_today"]
+    stocks = df[keep].replace({np.nan: None}).to_dict("records")
+    groups = gdf.replace({np.nan: None}).to_dict("records")
+    prev = {p: (asof - pd.tseries.offsets.BDay(n)).strftime("%d %b") for p, n in PERIODS.items()}
+    data = clean({
+        "asof": asof.strftime("%d %b %Y"), "asof_short": asof.strftime("%d %b"), "prev": prev,
+        "demo": demo, "stocks": stocks, "groups": groups, "charts": charts, "chart_range": chart_range,
+    })
+    html = TEMPLATE.replace("__DATA__", json.dumps(data, separators=(",", ":")))
+    path = os.path.join(OUT_DIR, "dashboard.html")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(html)
+    return df, gdf, path
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--sp500", action="store_true", help="S&P 500 only")
+    ap.add_argument("--demo", action="store_true", help="use fake data")
+    a = ap.parse_args()
+
+    if a.demo:
+        u, o, h, l, c, v, themes = demo_data()
+    else:
+        print("Loading ticker lists...")
+        u = load_universe(a.sp500)
+        themes = THEMES
+        extra = sorted({t for m in THEMES.values() for t in m} - set(u.ticker))
+        tickers = list(u.ticker) + extra + list(SECTOR_ETFS) + [BENCH]
+        print(f"Downloading 2 years of prices for {len(tickers)} symbols...")
+        o, h, l, c, v = download_prices(tickers)
+        # theme-only tickers (not in S&P 1500) still get ranked
+        if extra:
+            add = pd.DataFrame({"ticker": extra, "name": extra, "sector": "Other",
+                                "industry": np.nan, "index": "Theme only"})
+            u = pd.concat([u, add], ignore_index=True)
+        c = c.dropna(how="all")
+        o, h, l, v = o.reindex(c.index), h.reindex(c.index), l.reindex(c.index), v.reindex(c.index)
+
+    df, gdf, path = build(u, o, h, l, c, v, themes, a.demo)
+    print(f"\nDone. {len(df)} stocks ranked, {len(gdf)} groups.")
+    print(gdf[gdf.kind == "Themes"][["name", "RS", "phase", "r1m"]].sort_values("RS", ascending=False).to_string(index=False))
+    print(f"\nOpen: {os.path.abspath(path)}")
+
+
+# ================================================================== HTML
+TEMPLATE = r"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>US Strength Scanner</title>
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="US Strength"><meta name="theme-color" content="#0b0d10">
+<style>
+:root{--bg:#0b0d10;--card:#14171c;--line:#242830;--mut:#8a909a;--txt:#e8eaed;--g:#34c27a;--b:#4d8fe8;--a:#e0a43a;--r:#e5534b;--chip:#1c2027}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.4 -apple-system,Segoe UI,Roboto,sans-serif;padding-bottom:80px}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 16px}
+.logo{font-weight:800;letter-spacing:.5px}.logo small{display:block;font-weight:500;color:var(--mut);font-size:11px}
+.pill{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:6px 12px;font-size:13px;color:var(--mut)}
+.demo{margin:0 16px 8px;background:#5a2a00;border-radius:8px;padding:8px 12px;font-size:13px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:18px;margin:12px;padding:16px}
+h2{font-size:20px;margin:0 0 4px}.mut{color:var(--mut);font-size:13px}
+.row{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding:2px 0}.row::-webkit-scrollbar{display:none}
+.chip{flex:none;background:var(--chip);border:1px solid var(--line);color:var(--txt);border-radius:999px;padding:7px 14px;font-size:14px;cursor:pointer;white-space:nowrap}
+.chip b{margin-left:6px}.chip.on{background:#e8eaed;color:#0b0d10;border-color:#e8eaed}
+.seg{display:inline-flex;background:var(--chip);border:1px solid var(--line);border-radius:12px;padding:3px;gap:2px;flex:none}
+.seg button{background:none;border:0;color:var(--mut);padding:6px 10px;border-radius:9px;font-size:14px;cursor:pointer}
+.seg button.on{background:#e8eaed;color:#0b0d10;font-weight:600}
+.mv h4{margin:14px 0 4px;font-size:13px;letter-spacing:1px}.mv .it{display:flex;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line);font-weight:600}
+.mv .it span.k{color:var(--mut);font-weight:500;margin-right:12px}.up{color:var(--g)}.dn{color:var(--r)}
+.ph{flex:none;white-space:nowrap;border-radius:999px;padding:5px 12px;font-size:13px;border:1px solid var(--line);background:none;color:var(--txt);cursor:pointer}
+.ph.Leading{color:var(--g)}.ph.Improving{color:var(--b)}.ph.Weakening{color:var(--a)}.ph.Lagging{color:var(--r)}
+.ph.on.Leading{border-color:var(--g)}.ph.on.Improving{border-color:var(--b)}.ph.on.Weakening{border-color:var(--a)}.ph.on.Lagging{border-color:var(--r)}.ph.on.All{border-color:var(--txt)}
+table{width:100%;border-collapse:collapse;font-size:13px}th{color:var(--mut);font-weight:600;text-align:right;padding:8px 3px;font-size:12px;white-space:nowrap;border-bottom:2px solid var(--line)}
+td{padding:9px 3px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}th:first-child,td:first-child{text-align:left;width:34%}
+.rs{display:inline-block;min-width:30px;text-align:center;border-radius:7px;padding:2px 6px;font-weight:700;color:#fff}
+.grp td{padding:12px 0 6px;text-align:left;border:0}.badge{border:1px solid;border-radius:999px;padding:3px 10px;font-weight:600;font-size:13px}
+.tw{overflow-x:auto}
+.sc{background:var(--card);border:1px solid var(--line);border-radius:16px;margin:10px 12px;padding:12px 14px}
+.sc .hd{display:flex;justify-content:space-between;align-items:baseline}.sc .tk{font-size:20px;font-weight:800}.sc .nm{color:var(--mut);font-size:12px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-top:6px;border-top:1px solid var(--line);padding-top:8px}
+.stats div{font-size:11px;color:var(--mut);letter-spacing:.5px}.stats b{display:block;font-size:17px;color:var(--txt);margin-top:2px}
