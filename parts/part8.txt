@@ -1,0 +1,68 @@
+SCAN_JS = r"""
+/* ---------- v3: scan list / charts view, episodic pivots, RS line ---------- */
+SCANS.splice(4,0,
+  ['Episodic pivots','Big move on news: up ≥5% on ≥2× volume in the last 20 days',s=>s.ep_state!=null,'ep'],
+  ['RS line outperformance','RS line (price ÷ S&P 500) above its 1-year average',s=>s.rs_vs_avg>0,'rsl']);
+var SORTS={'RS':['RS',-1],'Momentum':['momentum',-1],'RS change':['RS_change',-1],'1D change':['chg_1d_%',-1],'3M':['ret_3m_%',-1],
+  'From high':['%_from_52w_high',-1],'Big move day':['ep_ago',1],'Move that day':['ep_move',-1],'Volume that day':['ep_vol',-1],
+  'Since the move':['ep_since',-1],'RS vs avg':['rs_vs_avg',-1]};
+var scI=0,scView='List',scList=[],scSortFor=-1;
+function sortsFor(i){const k=SCANS[i][3];return k==='ep'?['Big move day','Move that day','Volume that day','Since the move','RS']:
+  k==='rsl'?['RS vs avg','RS','Momentum','1D change','From high']:['RS','Momentum','RS change','1D change','3M','From high']}
+function cardHead(s,i){return `<div class="sc"><div class="hd"><div><span class="mut">${i+1}</span> <span class="tk">${s.ticker}</span><div class="nm">${s.name??''} · ${s.sector??''}</div></div>
+   <div style="text-align:right"><b style="font-size:17px">${s.price?.toFixed(2)}</b> <span class="${pc(s['chg_1d_%'])}">${fmt(s['chg_1d_%'],2)}%</span></div></div>${candles(s.ticker)}`}
+function cardFoot(s){const st={'Just broke out':'g','Holding':'g','Basing':'b','Failed':'r'}[s.status];
+  return `<div class="tags"><span class="mut" style="font-size:11px">TAGS</span>${tags(s)||'<span class="mut">–</span>'}</div>
+   ${s.base?`<div class="tags"><span class="mut" style="font-size:11px">BASE</span><span style="font-weight:600;color:var(--${st==='r'?'r':st==='b'?'b':'g'})">${s.base}</span></div>`:''}</div>`}
+var stC={New:'a',Running:'g',Holding:'b',Faded:'r'},sgC={'1':'b','2':'g','3':'a','4':'r'};
+var badge=(t,c)=>`<span class="tag t-${c}" style="font-size:12px;font-weight:700;white-space:nowrap">${t}</span>`;
+var cells=a=>`<div class="stats">${a.map(([k,v])=>`<div>${k}<b>${v}</b></div>`).join('')}</div>`;
+function epCard(s,i){return cardHead(s,i)+cells([
+  ['MOMENTUM',`<span class="${s.momentum>=80?'up':s.momentum<40?'dn':''}">${s.momentum??'–'}</span>`],
+  ['BIG MOVE DAY',`${s.ep_date}<div class="mut" style="font-size:11px;font-weight:500">${s.ep_ago===0?'today':s.ep_ago+'d ago'} · ${s.ep_gap?'gap up':'no gap'}</div>`],
+  ['MOVE THAT DAY',`<span class="up">${fmt(s.ep_move)}%</span>`],['VOLUME',(s.ep_vol??0).toFixed(1)+'×'],
+  ['SINCE THEN',badge(s.ep_state,stC[s.ep_state]||'b')],['SINCE THE MOVE',`<span class="${pc(s.ep_since)}">${fmt(s.ep_since)}%</span>`],
+  ['RS',rsB(s.RS)],['VS 50 DMA',`<span class="${pc(s['vs_50dma_%'])}">${fmt(s['vs_50dma_%'])}%</span>`]])+cardFoot(s)}
+function rslCard(s,i){return cardHead(s,i)+cells([
+  ['MOMENTUM',`<span class="${s.momentum>=80?'up':s.momentum<40?'dn':''}">${s.momentum??'–'}</span>`],
+  ['RS VS AVG',`<span class="${pc(s.rs_vs_avg)}">${fmt(s.rs_vs_avg)}%</span>`],['RS',rsB(s.RS)],
+  ['STAGE',s.stage?badge(s.stage,sgC[s.stage[0]]):'–'],
+  ['1M',`<span class="${pc(s['ret_1m_%'])}">${fmt(s['ret_1m_%'])}%</span>`],['3M',`<span class="${pc(s['ret_3m_%'])}">${fmt(s['ret_3m_%'])}%</span>`],
+  ['FROM HIGH',`<span class="${pc(s['%_from_52w_high'])}">${fmt(s['%_from_52w_high'])}%</span>`],
+  ['VS 50 DMA',`<span class="${pc(s['vs_50dma_%'])}">${fmt(s['vs_50dma_%'])}%</span>`]])+cardFoot(s)}
+function epTable(l){return `<table><tr><th>Ticker</th><th>Day</th><th>Move</th><th>Vol</th><th>Since</th><th>RS</th></tr>`+l.slice(0,150).map(s=>
+  `<tr><td><b>${s.ticker}</b><div class="mut" style="font-size:11px">${s.ep_state} · ${s.ep_gap?'gap':'no gap'}</div></td><td style="white-space:nowrap">${s.ep_date}</td><td class="up">${fmt(s.ep_move)}%</td><td>${(s.ep_vol??0).toFixed(1)}×</td><td class="${pc(s.ep_since)}">${fmt(s.ep_since)}%</td><td>${rsB(s.RS)}</td></tr>`).join('')+'</table>'}
+function rslTable(l){return `<table><tr><th>Ticker</th><th>vs avg</th><th>Stage</th><th>1M</th><th>High</th><th>RS</th></tr>`+l.slice(0,150).map(s=>
+  `<tr><td><b>${s.ticker}</b><div class="mut" style="font-size:11px">${(s.industry||s.sector||'').slice(0,26)}</div></td><td class="${pc(s.rs_vs_avg)}">${fmt(s.rs_vs_avg)}%</td><td>${(s.stage||'–').split(' · ')[0]}</td><td class="${pc(s['ret_1m_%'])}">${fmt(s['ret_1m_%'])}%</td><td>${fmt(s['%_from_52w_high'])}%</td><td>${rsB(s.RS)}</td></tr>`).join('')+'</table>'}
+function showScan(i){
+  if(!document.getElementById('scsort'))return;
+  if(i!==scSortFor){scSortFor=i;$('#scsort').innerHTML=sortsFor(i).map(x=>`<option>${x}</option>`).join('');if(SCANS[i][0]==='RS rising')$('#scsort').value='RS change'}
+  scI=i;
+  document.querySelectorAll('#scanchips .chip').forEach((b,j)=>b.classList.toggle('on',i===j));
+  seg($('#scview'),['List','Charts'],scView,v=>{scView=v;showScan(scI)});
+  const [n,d,f,kind]=SCANS[i],[key,dir]=SORTS[$('#scsort').value],nv=dir>0?1e9:-1e9;
+  scList=D.stocks.filter(s=>liquid(s)&&f(s)).sort((a,b)=>((a[key]??nv)-(b[key]??nv))*dir);
+  $('#scandesc').textContent=d+' · '+scList.length+' stocks (min $5M daily volume)';
+  const tw=$('#scantable');
+  if(scView==='List'){tw.parentElement.style.display='';$('#sccards').innerHTML='';
+    tw.innerHTML=!scList.length?'<div class="mut">No stocks today.</div>':kind==='ep'?epTable(scList):kind==='rsl'?rslTable(scList):stockTable(scList)}
+  else{tw.parentElement.style.display='none';const l=scList.filter(s=>D.charts[s.ticker]).slice(0,40);
+    $('#sccards').innerHTML=(l.length?l.map((s,j)=>kind==='ep'?epCard(s,j):kind==='rsl'?rslCard(s,j):stockCard(s,j)).join(''):'<div class="card mut">No stocks today.</div>')+
+      (scList.length>l.length?`<div class="mut" style="text-align:center;padding:8px">Showing ${l.length} charts · switch to List for all ${scList.length}</div>`:'')}
+}
+(function(){
+  const c=el('div',{className:'ctl'});
+  c.innerHTML='<div class="seg" id="scview"></div><span class="mut">Sort</span><select id="scsort"></select><button class="chip" id="sccopy">Copy tickers</button>';
+  $('#pg-scan .card').after(c);
+  $('#scantable').parentElement.insertAdjacentHTML('afterend','<div id="sccards"></div>');
+  $('#scsort').onchange=()=>showScan(scI);
+  $('#sccopy').onclick=()=>{navigator.clipboard?.writeText(scList.map(s=>s.ticker).join(',')).then(()=>toast('Copied '+scList.length+' tickers'),()=>toast('Copy failed'))};
+  $('#scanchips').innerHTML='';
+  SCANS.forEach(([n,,f],i)=>{const b=el('button',{className:'chip'},`${n}<b>${D.stocks.filter(s=>liquid(s)&&f(s)).length}</b>`);b.onclick=()=>showScan(i);$('#scanchips').append(b)});
+  const ft=$('#gtable')&&$('#gtable').nextElementSibling;if(ft)ft.textContent='Theme RS = median RS of its liquid stocks · sector/industry RS ranked against all stocks · ΔRS vs 1 week ago';
+  showScan(0);
+})();
+"""
+
+if __name__ == "__main__":
+    main()
