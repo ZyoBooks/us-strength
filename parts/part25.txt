@@ -74,6 +74,27 @@ def audit_signals(c, u, status):
 V4_JS_B = V4_JS_B.replace("downloaded ~2-year window", "downloaded ~3-year window")
 
 
+# 4) Ignition / Expanding also require the first check (the group's RS rank is improving), so a broad
+#    market bounce alone (breadth + volume + highs) cannot label a group as igniting.
+_v51_ignition = ignition
+
+
+def ignition(df, gdf, members):
+    out = _v51_ignition(df, gdf, members)
+    for g in out:
+        if g["status"] in ("Ignition", "Expanding") and g["checks"][0] != "1":
+            g["status"] = "Building"
+    pri = {"Ignition": 0, "Expanding": 1, "Building": 2, "Leading": 3, "Quiet": 4, "Weak": 5}
+    out.sort(key=lambda r: (pri[r["status"]], -r["k"], -(r["d5"] or -99)))
+    return out
+
+
+V5_JS = (V5_JS.replace("Ignition = ≥3 checks and median RS 20 sessions ago was below 70 (new strength). Expanding = ≥3 checks, already strong.",
+                       "Ignition = ≥3 checks including RS rank improving, and median RS 20 sessions ago was below 70 (new strength). Expanding = the same, already strong.")
+         .replace("<th>Pivot</th>", "<th>Base</th>")
+         .replace("<td>${s.pivot_px?.toFixed(2)??'–'}</td>", "<td style=\"font-size:11px\">${esc5(s.base||'–')}</td>"))
+
+
 # ================================================================== run
 if __name__ == "__main__":
     main()
