@@ -70,7 +70,3 @@ def rrg(series, bench, tail=7):
     mom = 100 + zscore(ratio.diff(), 10)
     pts = pd.DataFrame({"x": ratio, "y": mom}).dropna().tail(tail)
     return [[round(float(x), 2), round(float(y), 2)] for x, y in pts.values]
-
-
-if __name__ == "__main__":
-    main()
