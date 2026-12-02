@@ -93,9 +93,3 @@ V5_JS = (V5_JS.replace("Ignition = ≥3 checks and median RS 20 sessions ago was
                        "Ignition = ≥3 checks including RS rank improving, and median RS 20 sessions ago was below 70 (new strength). Expanding = the same, already strong.")
          .replace("<th>Pivot</th>", "<th>Base</th>")
          .replace("<td>${s.pivot_px?.toFixed(2)??'–'}</td>", "<td style=\"font-size:11px\">${esc5(s.base||'–')}</td>"))
-
-
-# ================================================================== run
-if __name__ == "__main__":
-    main()
-    write_app_files()
