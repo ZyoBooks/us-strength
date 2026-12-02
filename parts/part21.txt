@@ -1,0 +1,271 @@
+# ================================================================== v5 fundamentals & news (Yahoo Finance)
+FUND_FILE = os.path.join("research", "fundamentals.csv")
+FUND_BATCH = int(os.environ.get("FUND_BATCH", "400"))    # stocks refreshed per run (stalest first)
+FUND_MAX_AGE = 7                                         # days before a stock's fundamentals are refreshed
+NEWS_MAX = int(os.environ.get("NEWS_MAX", "150"))        # stocks whose headlines are fetched per run
+FUND_COLS = ["float_M", "shares_M", "mcap_B", "next_earn", "days_to_earn", "last_earn", "days_since_earn",
+             "hvle", "hvle5", "vol_vs_le", "news", "deal_cand", "cat", "fund_date"]
+DEAL_WORDS = ["to acquire", "acquisition of", "to be acquired", "agrees to buy", "agreed to buy", "merger",
+              "merge with", "buyout", "take private", "taken private", "go-private", "definitive agreement",
+              "tender offer", "acquires"]
+CAT_WORDS = {"Earnings beat": ["beats", "tops estimates", "above estimates", "record revenue", "record quarter"],
+             "Guidance raise": ["raises guidance", "raises outlook", "raises forecast", "boosts outlook",
+                                "lifts forecast", "raises full-year", "raises annual"],
+             "FDA / approval": ["fda approv", "fda clear", "receives approval", "breakthrough therapy"],
+             "Contract win": ["awarded", "wins contract", "contract worth", "selected by", "multi-year contract"],
+             "Upgrade": ["upgrade", "raises price target", "price target raised"],
+             "Index add": ["added to s&p", "join s&p", "to join the s&p", "set to join"]}
+_IS_DEMO = False
+_ASOF = [None]
+NEW_COLS += [k for k in FUND_COLS if k not in NEW_COLS]
+
+
+def _ny_today():
+    return pd.Timestamp.now(tz="America/New_York").tz_localize(None).normalize()
+
+
+def _fund_one(t):
+    """One stock: float, shares, market cap, last/next earnings date. Missing values stay empty (shown as N/A)."""
+    import yfinance as yf
+    r = {"ticker": t}
+    tk = yf.Ticker(t)
+    ok = False
+    try:
+        info = tk.get_info() or {}
+        r["float_shares"] = info.get("floatShares")
+        r["shares_out"] = info.get("sharesOutstanding")
+        r["market_cap"] = info.get("marketCap")
+        ok = any(r.get(k) is not None for k in ["float_shares", "shares_out", "market_cap"])
+    except Exception:
+        pass
+    today = _ny_today()
+    try:
+        ed = tk.get_earnings_dates(limit=8)
+        if ed is not None and len(ed):
+            idx = pd.to_datetime(ed.index)
+            if idx.tz is not None:
+                idx = idx.tz_localize(None)
+            ds = sorted(set(idx.normalize()))
+            past = [d for d in ds if d <= today]
+            fut = [d for d in ds if d > today]
+            if past:
+                r["last_earn"] = past[-1].strftime("%Y-%m-%d")
+            if fut:
+                r["next_earn"] = fut[0].strftime("%Y-%m-%d")
+            ok = True
+    except Exception:
+        pass
+    if not r.get("next_earn"):
+        try:
+            cal = tk.calendar or {}
+            fut = [pd.Timestamp(d) for d in (cal.get("Earnings Date") or []) if pd.Timestamp(d) > today]
+            if fut:
+                r["next_earn"] = min(fut).strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    if ok:
+        r["updated"] = today.strftime("%Y-%m-%d")
+    return r
+
+
+def refresh_fundamentals(tickers):
+    """Keeps research/fundamentals.csv; each run refreshes the stalest FUND_BATCH stocks (and any whose earnings just passed)."""
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+    old = pd.read_csv(FUND_FILE, dtype=str) if os.path.exists(FUND_FILE) else pd.DataFrame(columns=["ticker"])
+    old = old.drop_duplicates("ticker").set_index("ticker")
+    today = _ny_today()
+
+    def stamp(t):
+        if t not in old.index:
+            return pd.Timestamp("1900-01-01")
+        ne = old.at[t, "next_earn"] if "next_earn" in old else None
+        if isinstance(ne, str) and ne and pd.Timestamp(ne) <= today:
+            return pd.Timestamp("1901-01-01")      # earnings passed -> refresh to get the new dates
+        u = old.at[t, "updated"] if "updated" in old else None
+        return pd.Timestamp(u) if isinstance(u, str) and u else pd.Timestamp("1900-01-01")
+
+    due = [t for t in sorted(tickers, key=stamp) if (today - stamp(t)).days >= FUND_MAX_AGE][:FUND_BATCH]
+    print(f"Fundamentals: refreshing {len(due)} of {len(tickers)} stocks (Yahoo Finance)...")
+    rows, t0, fails = [], time.time(), 0
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        for i in range(0, len(due), 60):
+            if time.time() - t0 > 600:
+                print("  time budget reached; the rest will refresh next run")
+                break
+            for r in ex.map(_fund_one, due[i:i + 60]):
+                if r.get("updated"):
+                    rows.append(r)
+                else:
+                    fails += 1
+    print(f"  updated {len(rows)}, no data {fails}")
+    if rows:
+        new = pd.DataFrame(rows).astype(str).replace({"None": "", "nan": ""}).set_index("ticker")
+        old = pd.concat([old.drop(index=[t for t in new.index if t in old.index]), new])
+    os.makedirs(os.path.dirname(FUND_FILE), exist_ok=True)
+    old.reset_index().rename(columns={"index": "ticker"}).to_csv(FUND_FILE, index=False)
+    return old
+
+
+def _news_one(t):
+    import yfinance as yf
+    out = []
+    try:
+        for a in (yf.Ticker(t).get_news(count=8) or [])[:8]:
+            c = a.get("content") or a
+            url = (c.get("canonicalUrl") or {}).get("url") if isinstance(c.get("canonicalUrl"), dict) else c.get("link")
+            pub = c.get("pubDate") or c.get("providerPublishTime")
+            if isinstance(pub, (int, float)):
+                pub = dt.datetime.utcfromtimestamp(pub).strftime("%Y-%m-%d")
+            prov = c.get("provider")
+            prov = prov.get("displayName") if isinstance(prov, dict) else c.get("publisher")
+            if c.get("title"):
+                out.append({"t": str(c["title"])[:160], "u": url, "d": str(pub)[:10] if pub else None, "p": prov})
+    except Exception:
+        pass
+    return t, out
+
+
+def _tag_news(items, asof):
+    """Keyword scan of recent headlines (last 30 days). Candidate only - not a verified catalyst or deal."""
+    lim = (asof - pd.Timedelta(days=30)).strftime("%Y-%m-%d")
+    recent = [n["t"].lower() for n in items if not n.get("d") or n["d"] >= lim]
+    deal = any(w in h for h in recent for w in DEAL_WORDS)
+    cats = [k for k, ws in CAT_WORDS.items() if any(w in h for h in recent for w in ws)]
+    return deal, ", ".join(cats)
+
+
+def add_fundamentals(df, c, v):
+    df = df.copy()
+    for k in FUND_COLS:
+        df[k] = None
+    _ASOF[0] = c.index[-1].normalize()
+    if _IS_DEMO:
+        return df
+    f = refresh_fundamentals(list(df.ticker))
+    asof = c.index[-1].normalize()
+    num = lambda x: pd.to_numeric(x, errors="coerce")
+    for i, t in zip(df.index, df.ticker):
+        if t not in f.index:
+            continue
+        r = f.loc[t]
+        fl, sh, mc = num(r.get("float_shares")), num(r.get("shares_out")), num(r.get("market_cap"))
+        df.at[i, "float_M"] = round(fl / 1e6, 1) if fl == fl else None
+        df.at[i, "shares_M"] = round(sh / 1e6, 1) if sh == sh else None
+        df.at[i, "mcap_B"] = round(mc / 1e9, 2) if mc == mc else None
+        df.at[i, "fund_date"] = r.get("updated") or None
+        ne, le = r.get("next_earn"), r.get("last_earn")
+        if isinstance(ne, str) and ne:
+            df.at[i, "next_earn"] = ne
+            df.at[i, "days_to_earn"] = int((pd.Timestamp(ne) - asof).days)
+        if isinstance(le, str) and le and t in v:
+            df.at[i, "last_earn"] = le
+            df.at[i, "days_since_earn"] = int((asof - pd.Timestamp(le)).days)
+            V = v[t].fillna(0).values
+            p0 = int(c.index.searchsorted(pd.Timestamp(le)))
+            w = V[p0 + 2:]                       # skip earnings day and next session (the earnings reaction)
+            if p0 > 0 and len(w) >= 3 and w[-1] > 0:
+                prior = w[:-1].max()
+                df.at[i, "hvle"] = bool(w[-1] > prior)
+                df.at[i, "hvle5"] = bool(int(np.argmax(w)) >= len(w) - 5)
+                df.at[i, "vol_vs_le"] = round(float(w[-1] / prior), 2) if prior > 0 else None
+    return df
+
+
+def add_news(df):
+    if _IS_DEMO:
+        return df
+    asof = pd.Timestamp(_ASOF[0])
+    # headlines only for the stocks most likely to be looked at
+    liq = df[(df.avg_dollar_vol_M >= 5)]
+    pick = liq[liq.pre.apply(lambda p: bool(p)) | (liq.get("ep_state") == "New") |
+               liq.leader.isin(["Emerging", "Hidden"]) | liq.hv1.fillna(False).astype(bool) |
+               liq.days_to_earn.apply(lambda d: d is not None and 0 <= d <= 14)]
+    names = list(pick.sort_values("RS", ascending=False).ticker.head(NEWS_MAX))
+    print(f"News: fetching headlines for {len(names)} stocks...")
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        got = dict(ex.map(_news_one, names))
+    pos = dict(zip(df.ticker, df.index))
+    for t, items in got.items():
+        if not items:
+            continue
+        i = pos[t]
+        deal, cats = _tag_news(items, asof)
+        df.at[i, "news"] = items[:5]
+        df.at[i, "deal_cand"] = deal
+        df.at[i, "cat"] = cats or None
+    return df
+
+
+_v4_post_gap = post_gap
+
+
+def post_gap(df, o, c, v):
+    df = _v4_post_gap(df, o, c, v)
+    try:
+        df = add_fundamentals(df, c, v)
+    except Exception as e:
+        print("Fundamentals skipped (prices still fine):", repr(e))
+        for k in FUND_COLS:
+            if k not in df:
+                df[k] = None
+    return df
+
+
+_v4_presets = presets
+
+
+def presets(df, *a, **k):
+    df = _v4_presets(df, *a, **k)
+    try:
+        df = add_news(df)
+    except Exception as e:
+        print("News skipped:", repr(e))
+    return df
+
+
+FUND_JS = r"""
+/* ================= v5: fundamentals, earnings, news ================= */
+if(SET.flt==null)SET.flt=200;
+var _momOK4=momOK;momOK=s=>_momOK4(s)&&(!(SET.flt>0)||s.float_M==null||s.float_M<=SET.flt);
+var esc=s=>String(s??'').replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+(function(){const R0=RENDER.set;RENDER.set=()=>{R0();const b=$('#set-body');
+  b.innerHTML=b.innerHTML.replace(/<p class="note">Float[^<]*<\/p>/,`<div class="ctl" style="margin:6px 0">Float ≤ <input class="num" id="sfl" type="number" value="${SET.flt}">M shares (0 = off · stocks with unknown float pass)</div>`);
+  $('#ssv').onclick=()=>{SET.price=+$('#sp').value;SET.adr=+$('#sa').value;SET.adv=+$('#sv').value;SET.flt=+$('#sfl').value;SET.w=[...document.querySelectorAll('[data-wi]')].map(x=>+x.value||0);LS.set('usrs_set',SET);toast('Saved')};
+  $('#srs').onclick=()=>{SET={price:5,adr:4,adv:10,flt:200,w:[15,20,15,20,15,15]};LS.set('usrs_set',SET);RENDER.set();toast('Defaults restored')}}})();
+(function(){const g=document.querySelector('#pg-more .mgrid');if(!g)return;const b=el('button',{className:'mbtn'},'Earnings &amp; News<small>Float · earnings · HVLE · catalysts</small>');b.onclick=()=>openPg('fund');g.append(b)})();
+page('fund','Earnings & News');var fdK='Upcoming earnings';
+var newsH=r=>r.news&&r.news.length?r.news.slice(0,3).map(n=>`<div style="font-size:11px;max-width:260px;white-space:normal"><a href="${esc(n.u)}" target="_blank" style="color:#8fb4ef">${esc(n.t)}</a> <span class="mut">${esc(n.d||'')}</span></div>`).join(''):'–';
+RENDER.fund=()=>{const F={'Upcoming earnings':s=>s.days_to_earn!=null&&s.days_to_earn>=0&&s.days_to_earn<=14,'HVLE':s=>s.hvle||s.hvle5,'Deal candidates':s=>s.deal_cand,'Catalyst news':s=>!!s.cat,'Low float ≤ 50M':s=>s.float_M!=null&&s.float_M<=50,'All':s=>true};
+  const have=D.stocks.filter(s=>s.fund_date).length;
+  $('#fund-body').innerHTML=`<div class="row" id="fdseg" style="margin:8px 0"></div><div id="fdt"></div><p class="note"><b>Source:</b> Yahoo Finance via yfinance. Float, shares, market cap and earnings dates are refreshed about 400 stocks per day (stalest first, and right after each earnings) — loaded so far for <b>${have}</b> of ${D.stocks.length} stocks; others show –. Earnings dates can be estimates until the company confirms them.<br><b>HVLE</b> = today's volume is the highest since the last earnings, not counting the earnings day and the next session (the reaction). HVLE 5D = that high came in the last 5 sessions. Vol/LE = today's volume ÷ the prior highest since earnings.<br><b>Deal candidate</b> and <b>catalyst</b> tags are keyword matches in headlines from the last 30 days (e.g. "to acquire", "merger", "raises guidance", "FDA approval") — <b>Candidates only, not verified</b>. Read the headline before acting. Headlines are fetched for up to 150 stocks per day (preset hits, EPs, leaders, high volume, upcoming earnings).</p>`;
+  const draw=()=>{$('#fdseg').innerHTML='';Object.keys(F).forEach(n=>{const x=el('button',{className:'chip'+(n===fdK?' on':''),textContent:n});x.onclick=()=>{fdK=n;draw()};$('#fdseg').append(x)});
+    const sort=fdK==='Upcoming earnings'?7:1;
+    table('#fdt','fund',[cTk,cRS,{l:'Float M',f:'float_M'},{l:'MCap $B',f:'mcap_B',h:r=>r.mcap_B==null?'–':r.mcap_B.toFixed(r.mcap_B<10?2:1)},{l:'Last earn',f:'last_earn',h:r=>r.last_earn||'–'},{l:'Days since',f:'days_since_earn'},{l:'Next earn',f:'next_earn',h:r=>r.next_earn||'–'},{l:'Days to',f:r=>r.days_to_earn==null?null:-r.days_to_earn,h:r=>r.days_to_earn??'–',x:r=>r.days_to_earn},
+      {l:'HVLE',f:r=>r.hvle?2:r.hvle5?1:0,h:r=>r.hvle?'<b class="up">Today</b>':r.hvle5?'5D':'',x:r=>r.hvle?'Today':r.hvle5?'5D':''},{l:'Vol/LE',f:'vol_vs_le'},nc('1D','chg_1d_%'),
+      {l:'Tags (Candidate)',f:r=>(r.deal_cand?'Deal ':'')+(r.cat||''),h:r=>(r.deal_cand?'<span class="st YELLOW">Deal?</span> ':'')+(r.cat?`<span class="mut">${esc(r.cat)}</span>`:'')},{l:'Recent headlines',f:r=>r.news&&r.news[0]?r.news[0].d:'',h:newsH,x:r=>r.news&&r.news[0]?r.news[0].t:''}],
+      D.stocks.filter(s=>LIQ(s)&&F[fdK](s)),{sort,name:'earnings_news'})};draw()};
+"""
+
+_v4_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    global _IS_DEMO
+    _IS_DEMO = demo
+    df, gdf, path = _v4_build(u, o, h, l, c, v, themes, demo)
+    with open(path, encoding="utf-8") as fh:
+        html = fh.read()
+    k = html.rfind("</script></body>")
+    if k >= 0:
+        html = html[:k] + FUND_JS + html[k:]
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(html)
+    return df, gdf, path
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
