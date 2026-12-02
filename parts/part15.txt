@@ -1,0 +1,40 @@
+V4_JS_A = r"""
+/* ================= v4: helpers, generic table, menu, market ================= */
+document.head.insertAdjacentHTML('beforeend',`<style>
+.star{cursor:pointer;color:#e0a43a;font-size:15px}.lnk a{color:#8fb4ef;text-decoration:none}
+.mgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px}.mbtn{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;text-align:left;color:var(--txt);font-size:15px;font-weight:600;cursor:pointer}
+.mbtn small{display:block;color:var(--mut);font-weight:400;font-size:12px;margin-top:3px}.back{background:none;border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:6px 12px;margin:12px 12px 0;cursor:pointer}
+.st{font-weight:800;border-radius:8px;padding:2px 8px}.GREEN{background:#10261b;color:var(--g)}.RED{background:#2a1312;color:var(--r)}.YELLOW{background:#2a2110;color:var(--a)}
+.kv{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.kv div{background:var(--chip);border-radius:10px;padding:8px;font-size:11px;color:var(--mut)}.kv b{display:block;font-size:17px;color:var(--txt)}
+.note{font-size:12px;color:var(--mut);line-height:1.5}.banner{margin:0 12px;border-radius:12px;padding:10px 12px;font-size:13px;cursor:pointer}
+input.num{width:70px}</style>`);
+var LS={get:(k,d)=>{try{const v=JSON.parse(localStorage.getItem(k));return v??d}catch(e){return d}},set:(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+var WL=new Set(LS.get('usrs_wl',[]));
+var SET=Object.assign({price:5,adr:4,adv:10,w:[15,20,15,20,15,15]},LS.get('usrs_set',{}));
+var momOK=s=>(s.price??0)>=SET.price&&(s.adr20??0)>=SET.adr&&(s.adv20??0)>=SET.adv&&s.above50;
+var dScore=s=>s.dm?Math.round(s.dm.reduce((a,v,i)=>a+v*SET.w[i],0)/Math.max(1,SET.w.reduce((a,b)=>a+b,0))):null;
+function spark(a,w=64,h=18){if(!a)return'';const v=a.filter(x=>x!=null);if(v.length<2)return'';
+  const p=a.map((x,i)=>x==null?null:`${(i/(a.length-1)*w).toFixed(1)},${(h-1-(x-1)/98*(h-2)).toFixed(1)}`).filter(Boolean).join(' ');
+  return `<svg width="${w}" height="${h}"><polyline fill="none" stroke="${v[v.length-1]>=v[0]?'#34c27a':'#e5534b'}" stroke-width="1.3" points="${p}"/></svg>`}
+function fmtc(v){return v==null?'–':v===true?'✓':v===false?'':typeof v==='number'?(Number.isInteger(v)?v:v.toFixed(1)):v}
+var sg=(v,d=1)=>`<span class="${pc(v)}">${fmt(v,d)}</span>`;
+function tkc(r){const t=r.ticker;return `<b>${t}</b> <span class="star" data-w="${t}">${WL.has(t)?'★':'☆'}</span><div class="mut lnk" style="font-size:10px"><a href="https://finviz.com/quote.ashx?t=${t}" target="_blank">FV</a> · <a href="https://www.tradingview.com/chart/?symbol=${t}" target="_blank">TV</a> · ${(r.industry||r.sector||'').slice(0,18)}</div>`}
+var TBL={};
+function table(host,key,cols,rows,o={}){const h=typeof host==='string'?$(host):host;
+  TBL[key]={cols,rows,sk:o.sort??null,sd:o.dir??-1,q:'',lim:o.lim||150,name:o.name||key};
+  h.innerHTML=`<div class="ctl" style="margin:0 0 8px"><input placeholder="Search" data-q="${key}" style="flex:1;min-width:100px"><button class="chip" data-a="copy" data-k="${key}">Copy</button><button class="chip" data-a="csv" data-k="${key}">CSV</button><button class="chip" data-a="fv" data-k="${key}">Finviz</button></div><div id="tb-${key}" class="tw"></div>`;drawT(key)}
+var cv=(c,r)=>typeof c.f==='function'?c.f(r):r[c.f];
+function drawT(key){const T=TBL[key];let rows=T.rows.filter(r=>!T.q||((r.ticker||'')+' '+(r.name||'')).toUpperCase().includes(T.q));
+  if(T.sk!=null){const c=T.cols[T.sk];rows=rows.slice().sort((a,b)=>{let x=cv(c,a),y=cv(c,b);if(typeof x==='string'||typeof y==='string')return String(x??'').localeCompare(String(y??''))*T.sd;x=x??-1e9;y=y??-1e9;return (x-y)*T.sd})}
+  T.view=rows;$('#tb-'+key).innerHTML=`<table><tr>${T.cols.map((c,i)=>`<th data-s="${key}" data-i="${i}" style="cursor:pointer">${c.l}${T.sk===i?(T.sd<0?'▼':'▲'):''}</th>`).join('')}</tr>${rows.slice(0,T.lim).map(r=>'<tr>'+T.cols.map(c=>`<td>${c.h?c.h(r):fmtc(cv(c,r))}</td>`).join('')+'</tr>').join('')}</table><div class="mut" style="font-size:11px;margin-top:6px">${rows.length} rows${rows.length>T.lim?' · showing first '+T.lim+' (use CSV for all)':''}</div>`}
+function dl(name,text){const a=el('a',{href:URL.createObjectURL(new Blob([text],{type:'text/csv'})),download:name});document.body.append(a);a.click();a.remove()}
+document.addEventListener('input',e=>{const k=e.target.dataset&&e.target.dataset.q;if(k&&TBL[k]){TBL[k].q=e.target.value.trim().toUpperCase();drawT(k)}});
+document.addEventListener('click',e=>{const th=e.target.closest('th[data-s]');
+  if(th){const T=TBL[th.dataset.s],i=+th.dataset.i;if(T.sk===i)T.sd*=-1;else{T.sk=i;T.sd=-1}drawT(th.dataset.s);return}
+  const w=e.target.closest('[data-w]');if(w){const t=w.dataset.w;WL.has(t)?WL.delete(t):WL.add(t);LS.set('usrs_wl',[...WL]);document.querySelectorAll(`[data-w="${t}"]`).forEach(x=>x.textContent=WL.has(t)?'★':'☆');toast(WL.has(t)?t+' added to watchlist':t+' removed');return}
+  const b=e.target.closest('[data-a]');if(!b)return;const T=TBL[b.dataset.k];if(!T)return;const tk=T.view.map(r=>r.ticker).filter(Boolean);
+  if(b.dataset.a==='copy')navigator.clipboard?.writeText(tk.join(',')).then(()=>toast('Copied '+tk.length),()=>toast('Copy failed'));
+  if(b.dataset.a==='fv')window.open('https://finviz.com/screener.ashx?v=211&t='+tk.slice(0,100).join(','),'_blank');
+  if(b.dataset.a==='csv'){const q=v=>{v=v==null?'':String(v);return /[",\n]/.test(v)?'"'+v.replace(/"/g,'""')+'"':v};
+    dl(T.name+'.csv',[T.cols.map(c=>q(c.l.replace(/<[^>]+>/g,''))).join(',')].concat(T.view.map(r=>T.cols.map(c=>q(c.x?c.x(r):cv(c,r))).join(','))).join('\n'))}});
+"""
