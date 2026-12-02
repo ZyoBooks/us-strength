@@ -52,6 +52,3 @@ def write_app_files(out_dir=OUT_DIR):
         f.write(html)
     print("App files written.")
 
-
-if __name__ == "__main__":
-    write_app_files()
