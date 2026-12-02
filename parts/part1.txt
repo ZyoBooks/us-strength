@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""
+US Market Strength Scanner  (v2)
+--------------------------------
+* RS rating 1-99 for ~1,500 US stocks (S&P 500 + 400 + 600)
+* Sector / Industry / Theme rotation: RRG chart (RS-Ratio vs RS-Momentum
+  against SPY) with 6-week tails, phase tables, RS 1-99 per group
+* "Where money is moving": groups climbing / falling in rank (1D/1W/3W/6W)
+* Breakout tracker: Just broke out / Holding / Basing / Failed, with mini
+  candlestick charts (21 EMA + 50 SMA), tags and breakout volume
+* Classic scans: Top RS, RS rising, Trend template, VCP, Darvas, pocket pivot...
+
+Install once:
+    pip install yfinance pandas numpy lxml requests
+
+Run after the US close (morning in Thailand):
+    python us_rs_scanner.py            # full universe, ~3-6 min
+    python us_rs_scanner.py --sp500    # S&P 500 only (faster)
+    python us_rs_scanner.py --demo     # fake data, to preview the dashboard
+
+Output -> ./scanner_output/dashboard.html  (+ CSV files)
+Edit the THEMES dictionary below to make your own theme baskets.
+
+For education/research only. Not investment advice.
+"""
+import argparse
+import datetime as dt
+import io
+import json
+import math
+import os
+import sys
+
+import numpy as np
+import pandas as pd
+
+OUT_DIR = "scanner_output"
+BENCH = "SPY"
+
+# ------------------------------------------------------------------ themes
+# Equal-weighted baskets. Edit freely; unknown/delisted tickers are skipped.
+THEMES = {
+    "AI Chips": ["NVDA", "AMD", "AVGO", "MRVL", "ARM", "QCOM", "INTC", "ALAB", "CRDO"],
+    "AI Memory & Storage": ["MU", "WDC", "STX", "SNDK", "NTAP", "PSTG"],
+    "Semicap Equipment": ["AMAT", "LRCX", "KLAC", "ASML", "TER", "ONTO", "ENTG", "AMKR"],
+    "Photonics & Optical": ["COHR", "LITE", "CIEN", "FN", "AAOI", "IPGP"],
+    "AI Data Centres & Cloud": ["ORCL", "CRWV", "NBIS", "DLR", "EQIX", "SMCI", "DELL", "ANET"],
+    "AI Power & Grid": ["VRT", "ETN", "GEV", "PWR", "CEG", "VST", "TLN", "NRG", "POWL"],
+    "Nuclear & Uranium": ["CCJ", "OKLO", "SMR", "NNE", "LEU", "BWXT", "UEC", "UUUU"],
+    "Cybersecurity": ["CRWD", "PANW", "ZS", "FTNT", "NET", "OKTA", "S", "QLYS", "TENB"],
+    "Drones & Defence Tech": ["AVAV", "KTOS", "RCAT", "PLTR", "ONDS", "LMT", "NOC", "RTX", "LHX"],
+    "Space": ["RKLB", "ASTS", "LUNR", "PL", "RDW", "FLY", "IRDM"],
+    "Quantum Computing": ["IONQ", "RGTI", "QBTS", "QUBT"],
+    "Robotics & Autonomy": ["TSLA", "ISRG", "SYM", "TER", "ROK", "SERV", "ZBRA"],
+    "GLP-1 & Obesity": ["LLY", "NVO", "VKTX", "HIMS", "AMGN"],
+    "Copper & Rare Earths": ["FCX", "SCCO", "MP", "USAR", "TECK", "HBM"],
+    "Crypto & Blockchain": ["COIN", "MSTR", "HOOD", "MARA", "RIOT", "CLSK", "IREN"],
+}
+
+SECTOR_ETFS = {
+    "XLK": "Information Technology", "XLV": "Health Care", "XLF": "Financials",
+    "XLE": "Energy", "XLI": "Industrials", "XLY": "Consumer Discretionary",
+    "XLP": "Consumer Staples", "XLU": "Utilities", "XLB": "Materials",
+    "XLC": "Communication Services", "XLRE": "Real Estate",
+}
+
+WIKI = {
+    "S&P 500": "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies",
+    "S&P 400": "https://en.wikipedia.org/wiki/List_of_S%26P_400_companies",
+    "S&P 600": "https://en.wikipedia.org/wiki/List_of_S%26P_600_companies",
+}
+
+PERIODS = {"1D": 1, "1W": 5, "3W": 15, "6W": 30}
+
+
+# ================================================================== data
+def load_universe(sp500_only=False):
+    import requests
+    frames = []
+    for name, url in WIKI.items():
+        if sp500_only and name != "S&P 500":
+            continue
+        try:
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=30)
+            tables = pd.read_html(io.StringIO(r.text))
+            t = next(t for t in tables if "Symbol" in t.columns and "GICS Sector" in t.columns)
+            df = pd.DataFrame({
+                "ticker": t["Symbol"],
+                "name": t.get("Security", t["Symbol"]),
+                "sector": t["GICS Sector"],
+                "industry": t["GICS Sub-Industry"] if "GICS Sub-Industry" in t.columns else np.nan,
+                "index": name,
+            })
+            frames.append(df)
+            print(f"  {name}: {len(df)} stocks")
+        except Exception as e:
+            print(f"  ! could not load {name}: {e}")
+    if not frames:
+        sys.exit("Could not load any ticker list. Check your internet connection.")
+    u = pd.concat(frames).drop_duplicates("ticker")
+    u["ticker"] = u["ticker"].astype(str).str.replace(".", "-", regex=False).str.strip()
+    return u.reset_index(drop=True)
+
+
+def download_prices(tickers, chunk=250):
+    import yfinance as yf
+    parts = {k: [] for k in ["Open", "High", "Low", "Close", "Volume"]}
+    for i in range(0, len(tickers), chunk):
+        batch = tickers[i:i + chunk]
+        print(f"  downloading {i + 1}-{i + len(batch)} of {len(tickers)}")
+        d = yf.download(batch, period="2y", interval="1d", auto_adjust=True,
+                        group_by="column", threads=True, progress=False)
+        for k in parts:
+            x = d[k]
+            if isinstance(x, pd.Series):
+                x = x.to_frame(batch[0])
+            parts[k].append(x)
+    out = {k: pd.concat(v, axis=1) for k, v in parts.items()}
+    out = {k: v.loc[:, ~v.columns.duplicated()] for k, v in out.items()}
+    return out["Open"], out["High"], out["Low"], out["Close"], out["Volume"]
+
+
+def demo_data(n=400, days=520, seed=7):
+    rng = np.random.default_rng(seed)
+    sectors = list(SECTOR_ETFS.values())
+    tickers = [f"DM{i:03d}" for i in range(n)]
+    u = pd.DataFrame({
+        "ticker": tickers, "name": [f"Demo Co {i}" for i in range(n)],
+        "sector": [sectors[i % len(sectors)] for i in range(n)],
+        "industry": [f"{sectors[i % len(sectors)][:12]} {'ABCD'[(i // 11) % 4]}" for i in range(n)],
+        "index": "DEMO"})
+    idx = pd.bdate_range(end=dt.date.today(), periods=days)
+    t = np.arange(days)
+    sec_drift = {s: rng.normal(0.0003, 0.0005) for s in sectors}
+    sec_cycle = {s: (rng.uniform(0.0005, 0.0015), rng.uniform(60, 200), rng.uniform(0, 6)) for s in sectors}
+    close = {}
+    for tk, s in zip(u.ticker, u.sector):
+        a, p, ph = sec_cycle[s]
+        drift = sec_drift[s] + a * np.sin(2 * np.pi * t / p + ph) + rng.normal(0, 0.0004)
+        r = rng.normal(drift, rng.uniform(0.012, 0.03), days)
+        # sprinkle in some bases + breakouts
+        if rng.random() < 0.25:
+            k = days - rng.integers(1, 12)
+            r[k - 30:k] = rng.normal(0, 0.006, 30)
+            r[k] = abs(r[k]) + 0.05
+        close[tk] = 40 * np.exp(np.cumsum(r))
+    close[BENCH] = 450 * np.exp(np.cumsum(rng.normal(0.0004, 0.009, days)))
+    close = pd.DataFrame(close, index=idx)
+    for etf, s in SECTOR_ETFS.items():
+        members = u.ticker[u.sector == s]
+        rets = close[members].pct_change().mean(axis=1).fillna(0)
+        close[etf] = 100 * (1 + rets).cumprod()
+    noise = rng.uniform(0.003, 0.02, close.shape)
+    open_ = close.shift(1).bfill() * (1 + rng.normal(0, 0.006, close.shape))
+    high = np.maximum(open_, close) * (1 + noise / 2)
+    low = np.minimum(open_, close) * (1 - noise / 2)
+    vol = pd.DataFrame(rng.lognormal(14, 0.4, close.shape), index=idx, columns=close.columns)
+    vol.iloc[-12:] *= np.where(close.pct_change().iloc[-12:] > 0.04, 2.2, 1.0)
+    themes = {name: list(rng.choice(tickers, 7, replace=False)) for name in THEMES}
+    return u, open_, high, low, close, vol, themes
+
+
+# ================================================================== helpers
+def weighted_score(c, off=0):
+    """IBD-style: 40% 3m + 20% 6m + 20% 9m + 20% 12m return, as of `off` days ago."""
+    end = len(c) - 1 - off
+    if end - 252 < 0:
+        return pd.Series(np.nan, index=c.columns) if isinstance(c, pd.DataFrame) else np.nan
+    last = c.iloc[end]
+    r = lambda n: last / c.iloc[end - n] - 1
+    return 0.4 * r(63) + 0.2 * r(126) + 0.2 * r(189) + 0.2 * r(252)
+
+
+def pct_rank_1_99(s):
+    return (s.rank(pct=True) * 98 + 1).round().clip(1, 99)
+
+
+def rs_vs_universe(score, universe_scores):
+    u = np.sort(universe_scores[~np.isnan(universe_scores)])
