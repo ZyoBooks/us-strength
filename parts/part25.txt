@@ -1,0 +1,80 @@
+# ================================================================== v5.1 fixes
+# 1) Backfill: when today's bar is intraday, the last complete session (yesterday) is reconstructed too.
+def backfill(u, o, h, l, c, v, themes, today_status):
+    """Reconstruct missing past days (newest first) using only prices up to each day.
+    Limits: today's index members are used for every past day (survivorship bias), prices are adjusted
+    for later splits/dividends, and news/fundamentals are not used (catalyst = price evidence only)."""
+    t0 = time.time()
+    os.makedirs(ARCH_DIR, exist_ok=True)
+    have = {fn[:10] for fn in os.listdir(ARCH_DIR) if fn.endswith(".json.gz")}
+    idx = c.index
+    last_done = len(idx) - 1 if today_status == "official" else len(idx) - 2
+    lo = max(300, last_done - BACKFILL_DAYS + 1)
+    todo = [k for k in range(len(idx) - 2, lo - 1, -1) if idx[k].strftime("%Y-%m-%d") not in have]
+    sig_first = None
+    try:
+        if os.path.exists(SIG_FILE):
+            sig = pd.read_csv(SIG_FILE, usecols=["date"])
+            sig_first, sig_days = sig.date.min(), set(sig.date)
+    except Exception:
+        pass
+    done = 0
+    import contextlib
+    for k in todo[:BACKFILL_PER_RUN]:
+        if time.time() - t0 > BACKFILL_BUDGET:
+            print("Backfill: time budget reached")
+            break
+        d = idx[k].strftime("%Y-%m-%d")
+        try:
+            sl = slice(None, k + 1)
+            with contextlib.redirect_stdout(io.StringIO()):
+                df, gdf, members, regime, breadth, qstate = core_snapshot(u, o.iloc[sl], h.iloc[sl], l.iloc[sl], c.iloc[sl], v.iloc[sl], themes)
+                df = confluence(df, gdf, members, live=False)
+                ign = ignition(df, gdf, members)
+            save_record(day_record(df, ign, top_candidates(df), qstate, regime, breadth, idx[k], "reconstructed", c.iloc[sl]))
+            # a missed nightly run leaves a hole in the signal study: fill it, flagged as reconstructed
+            if sig_first and d > sig_first and d not in sig_days:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    s2 = _v4_record_signals(df, idx[k], qstate, themes)
+                s2.loc[(s2.date == d), "source"] = "reconstructed"
+                s2.to_csv(SIG_FILE, index=False)
+                print("  signal gap filled for", d)
+            done += 1
+        except Exception as e:
+            print("Backfill failed for", d, repr(e))
+    left = len(todo) - done
+    print(f"Backfill: {done} day(s) reconstructed in {time.time() - t0:.0f}s, {left} still missing")
+    return {"done": done, "left": left, "target": BACKFILL_DAYS}
+
+
+# 2) Signal audit on an intraday build: today's rows are temporary (never stored), so they are not counted.
+_v51_audit_signals = audit_signals
+
+
+def audit_signals(c, u, status):
+    global SIG_FILE
+    if status == "official" or not os.path.exists(SIG_FILE):
+        return _v51_audit_signals(c, u, status)
+    import tempfile
+    keep = SIG_FILE
+    sig = pd.read_csv(SIG_FILE)
+    sig = sig[sig.date < c.index[-1].strftime("%Y-%m-%d")]
+    if not len(sig):
+        return {"exists": False, "note": "No signals stored yet. Signals are stored only after an official close (this build is intraday)."}
+    tmp = os.path.join(tempfile.mkdtemp(), "signals.csv")
+    sig.to_csv(tmp, index=False)
+    SIG_FILE = tmp
+    try:
+        return _v51_audit_signals(c, u, status)
+    finally:
+        SIG_FILE = keep
+
+
+# 3) The price download is 3 years (v3 engine), so the HVE note says ~3-year.
+V4_JS_B = V4_JS_B.replace("downloaded ~2-year window", "downloaded ~3-year window")
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
