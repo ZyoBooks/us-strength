@@ -1,0 +1,456 @@
+# ------------------------------------------------------------------ price-based inputs not already in the stock table
+def _edge_price_inputs(c, h, l, v, tickers):
+    tk = [t for t in tickers if t in c]
+    C, H, L, V = c[tk].iloc[-80:], h[tk].iloc[-80:], l[tk].iloc[-80:], v[tk].iloc[-80:]
+    up = C > C.shift(1)
+    vb = V.shift(1).rolling(50, min_periods=30).mean()
+    uvol = (V / vb.replace(0, np.nan)).where(up).iloc[-10:].max()
+    rng = H - L
+    rb = rng.shift(1).rolling(20, min_periods=15).mean()
+    rx = (rng / rb.replace(0, np.nan)).where(up).iloc[-10:].max()
+    ret = (C / C.shift(1) - 1) * 100
+    r20 = ret.iloc[-20:].values
+    filled = np.where(np.isnan(r20), -np.inf, r20)
+    pos = filled.argmax(axis=0)
+    big = filled[pos, np.arange(len(tk))]
+    Cd = C.iloc[-20:].values[pos, np.arange(len(tk))]
+    Cp = C.shift(1).iloc[-20:].values[pos, np.arange(len(tk))]
+    now = C.iloc[-1].values
+    with np.errstate(invalid="ignore", divide="ignore"):
+        keep = (now - Cp) / (Cd - Cp)
+    m1, m2, m3 = L.iloc[-15:-10].min(), L.iloc[-10:-5].min(), L.iloc[-5:].min()
+    out = pd.DataFrame({"uvol": uvol, "rx": rx, "big": np.where(np.isfinite(big), big, np.nan), "keep": keep,
+                        "hl": ((m2 > m1).astype(float) + (m3 > m2).astype(float)) / 2}, index=tk)
+    out.loc[m1.isna() | m2.isna() | m3.isna(), "hl"] = np.nan
+    days_ago = 19 - pos
+    out["big_ago"] = days_ago
+    return out
+
+
+def _lin(x, lo, hi):
+    """0 at lo, 1 at hi (works for falling scales when lo > hi)."""
+    x = pd.to_numeric(x, errors="coerce")
+    return ((x - lo) / (hi - lo)).clip(0, 1)
+
+
+def edge_score(df, c, h, l, v, live=True, asof=None):
+    """Returns (E, A, X): E = earned share of each item's points (0..1), A = available share (0, 0.5, 1),
+    X = raw inputs that are not in the stock table (for the scorecard). E <= A always; missing data => A = 0."""
+    st = df.set_index("ticker")
+    st.attrs = {}
+    idx = st.index
+    n = lambda k: _num(st, k)
+    b = lambda k: st[k].fillna(False).astype(bool) if k in st else pd.Series(False, index=idx)
+    P = _edge_price_inputs(c, h, l, v, list(idx)).reindex(idx)
+    E = pd.DataFrame(0.0, index=idx, columns=EDGE_KEYS)
+    A = pd.DataFrame(0.0, index=idx, columns=EDGE_KEYS)
+
+    def put(k, f, avail=None):
+        f = pd.to_numeric(f, errors="coerce")
+        ok = f.notna() if avail is None else (avail & f.notna())
+        E[k] = f.where(ok, 0.0).astype(float)
+        A[k] = ok.astype(float)
+
+    RS, d20, adr = n("RS"), n("dRS20"), n("adr20")
+    put("rs", _lin(RS, 50, 90))
+    put("acc", 0.6 * _lin(d20, 0, 15) + 0.4 * b("rl_nh63").astype(float), d20.notna())
+    put("grp", _lin(n("cf_grp_rs"), 50, 90))
+    put("pm", _lin(n("power_move"), 10, 50))
+    put("hi52", _lin(-n("%_from_52w_high").abs(), -25, -10))
+    # ---- fundamentals: live builds only (never reconstructed: not available point-in-time)
+    X = pd.DataFrame(index=idx)
+    X[["uvol", "rx", "big", "keep", "big_ago"]] = P[["uvol", "rx", "big", "keep", "big_ago"]]
+    if live:
+        Fi = _fund_inputs(st, asof or pd.Timestamp.now()).reindex(idx)
+        for k in ["eg0", "eg1", "rg0", "rg1", "run", "age", "surp"]:
+            X[k] = pd.to_numeric(Fi[k], errors="coerce") if k in Fi else np.nan
+        for k, g0, g1 in [("rev", "rg0", "rg1"), ("eps", "eg0", "eg1")]:
+            a0, a1 = X[g0].notna(), X[g0].notna() & X[g1].notna()
+            e = _lin(X[g0], 0, 25).fillna(0) * 0.5 + ((X[g0] > X[g1]) & (X[g0] > 0)).astype(float).where(a1, 0) * 0.5
+            E[k] = e.where(a0, 0.0)
+            A[k] = a0 * 0.5 + a1 * 0.5
+        put("surp", _lin(X["surp"], 0, 10))
+        cat = st["cat"].fillna("").astype(str) if "cat" in st else pd.Series("", index=idx)
+        g = cat.str.contains("Guidance raise")
+        E["guid"], A["guid"] = g.astype(float), g.astype(float)
+        gc = cat.str.contains("FDA / approval") | cat.str.contains("Contract win")
+        E["game"], A["game"] = gc.astype(float), gc.astype(float)
+        ea, eb = X["age"].notna(), X["run"].notna()
+        E["early"] = _lin(X["age"], 6, 3).fillna(0) * 0.5 * ea + X["run"].between(1, 3).astype(float) * 0.5 * eb
+        A["early"] = ea * 0.5 + eb * 0.5
+    else:
+        for k in ["eg0", "eg1", "rg0", "rg1", "run", "age", "surp"]:
+            X[k] = np.nan
+    # ---- demand footprints
+    hvf = np.where(b("hve") | b("hvipo"), 1.0, np.where(b("hv1"), 0.7, 0.0))
+    put("hv", pd.Series(hvf, index=idx), n("avgv50").notna())
+    put("uvol", _lin(P["uvol"].fillna(0), 1.5, 3.0), P["uvol"].notna() | n("avgv50").notna())
+    put("rx", _lin(P["rx"].fillna(0), 1.2, 2.2), P["rx"].notna() | n("adr20").notna())
+    put("clv", _lin(n("clv10"), 0.4, 0.7))
+    kp = _lin(P["keep"], 0, 1).where(P["big"] >= 3, 0.0)
+    put("keep", kp, P["big"].notna())
+    put("res", _lin(n("ddrs"), -0.5, 1.0))
+    # ---- setup quality
+    put("ctr", _lin(n("rg5") / adr.replace(0, np.nan), 4, 1.5))
+    pats = ["vcp", "bull_flag", "triangle", "htf", "tight_shelf", "darvas_box"]
+    pm_ = np.column_stack([b(p).values for p in pats])
+    anyp = pd.Series(pm_.any(axis=1), index=idx)
+    put("pat", anyp.astype(float), adr.notna())
+    X["pat"] = [" ".join(p for p, on in zip(pats, row) if on) for row in pm_]
+    put("dry", _lin(n("dryup"), 0.9, 0.5))
+    put("hl", P["hl"])
+    e10, e20 = n("d_ema10"), n("d_ema20")
+    near = pd.Series(np.fmin(e10.abs().values, e20.abs().values), index=idx) / adr.replace(0, np.nan)
+    ema = _lin(near, 3, 1).where(e20 >= -adr, 0.0)
+    put("ema", ema, e20.notna() & adr.notna())
+    a_ = _lin(n("d_hi20"), -12, -3)
+    b_ = _lin(n("d_sma50") / adr.replace(0, np.nan), 8, 4)
+    put("piv", 0.5 * a_ + 0.5 * b_)
+    # ---- tradability
+    put("adr", _lin(adr, 2, 4.5))
+    put("dvol", _lin(np.log10(n("adv20").clip(lower=1e-6)), np.log10(5), np.log10(50)))
+    put("flt", _lin(n("float_M"), 500, 100))
+    E = E.clip(0, 1)
+    E = E.where(E <= A, A)
+    return E, A, X
+
+
+def edge_totals(E, A, w=None):
+    """Default-weight totals. Confirmed = earned points out of 100 (missing = 0, a lower bound).
+    Provisional = earned ÷ available points × 100. Coverage = available ÷ all points."""
+    w = EDGE_W if w is None else w
+    W = w.sum()
+    earned, avail = (E.values * w).sum(1), (A.values * w).sum(1)
+    out = pd.DataFrame({"confirmed": earned / W * 100, "coverage": avail / W}, index=E.index)
+    out["score"] = np.where(avail > 0, earned / np.where(avail > 0, avail, 1) * 100, np.nan)
+    for k, _ in EDGE_CATS:
+        m = EDGE_CAT_OF == k
+        ea, aa = (E.values[:, m] * w[m]).sum(1), (A.values[:, m] * w[m]).sum(1)
+        out[k] = np.where(aa > 0, ea / np.where(aa > 0, aa, 1) * 100, np.nan)
+        out["cov_" + k] = aa / w[m].sum()
+    out["grade"] = out.score.apply(edge_grade)
+    out["complete"] = out.coverage >= EDGE_COMPLETE
+    return out
+
+
+def edge_grade(x):
+    if x != x or x is None:
+        return None
+    return next(g for lo, g in EDGE_GRADES if x >= lo)
+
+
+def edge_permission(df, qstate):
+    """Trading permission is separate from quality: a high score is never a buy signal by itself."""
+    st = df.set_index("ticker")
+    d50 = _num(st, "d_sma50")
+    no = pd.Series(False, index=st.index)
+    pin = st["deal_pin"].fillna(False).astype(bool) if "deal_pin" in st else no
+    deal = st["deal_cand"].fillna(False).astype(bool) if "deal_cand" in st else no
+    perm = pd.Series("WATCHLIST ONLY" if qstate != "GREEN" else "OK", index=st.index)
+    perm[d50 < 0] = "NO NEW LONG"
+    perm[pin | deal] = "EXCLUDED"
+    return perm
+
+
+def edge_corr(E, A, liq):
+    """Double-counting check: Spearman correlation between sub-scores (rows where both are fully available)."""
+    x = E[liq].where(A[liq] == 1)
+    rk = x.rank()
+    out = []
+    for i, a in enumerate(EDGE_KEYS):
+        for b_ in EDGE_KEYS[i + 1:]:
+            m = rk[a].notna() & rk[b_].notna()
+            if m.sum() < 50 or rk[a][m].nunique() < 3 or rk[b_][m].nunique() < 3:
+                continue
+            r = np.corrcoef(rk[a][m], rk[b_][m])[0, 1]
+            if r == r and abs(r) >= 0.5:
+                out.append([a, b_, round(float(r), 2), int(m.sum())])
+    return sorted(out, key=lambda z: -abs(z[2]))
+
+
+def edge_ready(A, liq):
+    """Data readiness: share of liquid stocks with each input available (1 = full, 0.5 = half)."""
+    a = A[liq]
+    return {k: [round(float((a[k] == 1).mean() * 100)), round(float((a[k] == 0.5).mean() * 100))] for k in EDGE_KEYS}
+
+
+def _liq_mask(df):
+    st = df.set_index("ticker")
+    return ((_num(st, "avg_dollar_vol_M") >= 5) & (_num(st, "price") >= 5)).values
+
+
+def save_scores(df, E, A, tot, perm, asof, source):
+    """research/scores/DATE.csv.gz - every liquid stock (passes and fails alike). Live files are never rewritten."""
+    os.makedirs(SCORE_DIR, exist_ok=True)
+    d = pd.Timestamp(asof).strftime("%Y-%m-%d")
+    p = os.path.join(SCORE_DIR, d + ".csv.gz")
+    if os.path.exists(p):
+        try:
+            if source != "live" or pd.read_csv(p, nrows=1).source.iloc[0] == "live":
+                return False
+        except Exception:
+            pass
+    liq = _liq_mask(df)
+    st = df.set_index("ticker")
+    out = pd.DataFrame({"date": d, "ticker": E.index[liq], "source": source, "version": EDGE_VERSION,
+                        "price": _num(st, "price")[liq].round(2).values}).set_index("ticker")
+    t = tot[liq]
+    for k in ["score", "confirmed", "coverage", "grade", "complete"] + [x for x, _ in EDGE_CATS] + ["cov_" + x for x, _ in EDGE_CATS]:
+        out[k] = t[k].round(3) if t[k].dtype.kind == "f" else t[k]
+    out["perm"] = perm[liq]
+    for k in EDGE_KEYS:
+        out["e_" + k] = E[k][liq].round(3)
+        out["a_" + k] = A[k][liq]
+    out["missing"] = A[liq].apply(lambda r: " ".join(k for k in EDGE_KEYS if r[k] < 1), axis=1)
+    out.reset_index().to_csv(p, index=False, compression="gzip")
+    return True
+
+
+# ------------------------------------------------------------------ research: does the score relate to follow-through?
+def edge_study(c, h, l, asof):
+    """Follow-through of every stored score (all liquid stocks, successes and failures alike), same definitions as
+    the Follow-through Tracker: entry = close of the scan day, D1..D60 close-to-close %, MFE/MAE = highest high /
+    lowest low over the next 20 sessions. Only horizons that have fully elapsed are used (no look-ahead)."""
+    if not os.path.isdir(SCORE_DIR):
+        return None
+    files = sorted(f for f in os.listdir(SCORE_DIR) if f.endswith(".csv.gz") and f[:10] < pd.Timestamp(asof).strftime("%Y-%m-%d"))
+    if not files:
+        return {"n_days": 0}
+    pos = {d.strftime("%Y-%m-%d"): i for i, d in enumerate(c.index)}
+    N = len(c.index)
+    parts = []
+    for fn in files:
+        try:
+            s = pd.read_csv(os.path.join(SCORE_DIR, fn), usecols=lambda x: x in
+                            ["date", "ticker", "source", "score", "confirmed", "coverage", "grade", "complete", "L", "F", "D", "S", "T"])
+        except Exception as e:
+            print("score file skipped", fn, repr(e))
+            continue
+        i = pos.get(fn[:10])
+        if i is None or not len(s):
+            continue
+        tk = [t for t in s.ticker if t in c]
+        s = s[s.ticker.isin(tk)].copy()
+        if not len(s):
+            continue
+        e = c[list(s.ticker)].iloc[i].values
+        for k in HORIZONS:
+            s[f"D{k}"] = (c[list(s.ticker)].iloc[i + k].values / e - 1) * 100 if i + k < N else np.nan
+        if i + 20 < N:
+            s["MFE20"] = (h[list(s.ticker)].iloc[i + 1:i + 21].max().values / e - 1) * 100
+            s["MAE20"] = (l[list(s.ticker)].iloc[i + 1:i + 21].min().values / e - 1) * 100
+        if BENCH in c:
+            sp = c[BENCH].values
+            for k in [5, 20]:
+                s[f"SPY{k}"] = (sp[i + k] / sp[i] - 1) * 100 if i + k < N else np.nan
+        parts.append(s)
+    if not parts:
+        return {"n_days": 0}
+    x = pd.concat(parts, ignore_index=True)
+    for k in [f"D{k}" for k in HORIZONS] + ["MFE20", "MAE20", "SPY5", "SPY20"]:
+        if k not in x:
+            x[k] = np.nan
+    x["src"] = np.where(x.source == "live", "live", "reconstructed")
+    r1 = lambda z: None if z is None or z != z else round(float(z), 2)
+    out = {"n_days": int(x.date.nunique()), "n_live_days": int(x[x.src == "live"].date.nunique()),
+           "first": x.date.min(), "last": x.date.max(), "by_grade": [], "by_cat": [], "ic": [], "signals": []}
+
+    def agg(g):
+        r = {"n": int(len(g)), "days": int(g.date.nunique())}
+        for k in HORIZONS:
+            col = g[f"D{k}"].dropna()
+            r[f"D{k}"] = r1(col.mean()) if len(col) else None
+            r[f"n{k}"] = int(len(col))
+        d20 = g["D20"].dropna()
+        r["med20"] = r1(d20.median()) if len(d20) else None
+        r["win20"] = r1((d20 > 0).mean() * 100) if len(d20) else None
+        r["ex20"] = r1((g["D20"] - g["SPY20"]).dropna().mean()) if g["D20"].notna().any() else None
+        r["MFE20"], r["MAE20"] = r1(g.MFE20.mean()), r1(g.MAE20.mean())
+        return r
+    gord = [gname for _, gname in EDGE_GRADES]
+    for src in ["live", "reconstructed"]:
+        y = x[x.src == src]
+        for gname in gord:
+            g = y[y.grade == gname]
+            if len(g):
+                out["by_grade"].append(dict(agg(g), src=src, grade=gname))
+        # category quintiles: top 20% vs bottom 20% of each category score, per day (relative, not absolute)
+        for k, nm in EDGE_CATS:
+            z = y[y[k].notna()].copy()
+            if len(z) < 100:
+                continue
+            z["q"] = z.groupby("date")[k].rank(pct=True)
+            hi, lo = z[z.q > 0.8], z[z.q <= 0.2]
+            out["by_cat"].append({"src": src, "cat": k, "name": nm, "hi": agg(hi), "lo": agg(lo)})
+        # rank correlation of score with forward return, computed per day then averaged
+        for col in ["score", "L", "F", "D", "S", "T"]:
+            for k in [5, 10, 20]:
+                ics = []
+                for d, g in y.groupby("date"):
+                    g = g[[col, f"D{k}"]].dropna()
+                    if len(g) >= 50 and g[col].nunique() > 2:
+                        ics.append(np.corrcoef(g[col].rank(), g[f"D{k}"].rank())[0, 1])
+                if ics:
+                    out["ic"].append({"src": src, "col": col, "h": k, "ic": r1(np.mean(ics)), "days": len(ics),
+                                      "pos": r1(np.mean(np.array(ics) > 0) * 100)})
+    # link to the Follow-through Tracker: scanner signals grouped by the Edge grade they had that day
+    try:
+        if os.path.exists(SIG_FILE):
+            sig = pd.read_csv(SIG_FILE, usecols=lambda z: z in ["date", "ticker", "scanner"])
+            m = sig.merge(x[["date", "ticker", "grade", "src"] + [f"D{k}" for k in HORIZONS] + ["MFE20", "MAE20", "SPY20"]],
+                          on=["date", "ticker"], how="inner")
+            for gname in gord:
+                g = m[m.grade == gname]
+                if len(g):
+                    out["signals"].append(dict(agg(g), grade=gname))
+            out["n_signals"] = int(len(m))
+    except Exception as e:
+        print("signal link skipped:", repr(e))
+    return out
+
+
+# ------------------------------------------------------------------ backfill v6: also reconstruct Edge Scores (price-only)
+def _has_score(d):
+    return os.path.exists(os.path.join(SCORE_DIR, d + ".csv.gz"))
+
+
+def backfill(u, o, h, l, c, v, themes, today_status):
+    """Reconstruct missing past days (newest first) using only prices up to each day.
+    Limits: today's index members are used for every past day (survivorship bias), prices are adjusted
+    for later splits/dividends, and news/fundamentals are not used (catalyst = price evidence only;
+    Edge Score Fundamental Catalyst = missing data, so every reconstructed score is Provisional)."""
+    t0 = time.time()
+    os.makedirs(ARCH_DIR, exist_ok=True)
+    have = {fn[:10] for fn in os.listdir(ARCH_DIR) if fn.endswith(".json.gz")}
+    idx = c.index
+    last_done = len(idx) - 1 if today_status == "official" else len(idx) - 2
+    lo = max(300, last_done - BACKFILL_DAYS + 1)
+    todo = [k for k in range(len(idx) - 2, lo - 1, -1)
+            if idx[k].strftime("%Y-%m-%d") not in have or not _has_score(idx[k].strftime("%Y-%m-%d"))]
+    sig_first = None
+    try:
+        if os.path.exists(SIG_FILE):
+            sig = pd.read_csv(SIG_FILE, usecols=["date"])
+            sig_first, sig_days = sig.date.min(), set(sig.date)
+    except Exception:
+        pass
+    done = 0
+    import contextlib
+    for k in todo[:BACKFILL_PER_RUN]:
+        if time.time() - t0 > BACKFILL_BUDGET:
+            print("Backfill: time budget reached")
+            break
+        d = idx[k].strftime("%Y-%m-%d")
+        try:
+            sl = slice(None, k + 1)
+            with contextlib.redirect_stdout(io.StringIO()):
+                df, gdf, members, regime, breadth, qstate = core_snapshot(u, o.iloc[sl], h.iloc[sl], l.iloc[sl], c.iloc[sl], v.iloc[sl], themes)
+                df = confluence(df, gdf, members, live=False)
+                ign = ignition(df, gdf, members)
+            save_record(day_record(df, ign, top_candidates(df), qstate, regime, breadth, idx[k], "reconstructed", c.iloc[sl]))
+            try:
+                E, A, X = edge_score(df, c.iloc[sl], h.iloc[sl], l.iloc[sl], v.iloc[sl], live=False, asof=idx[k])
+                save_scores(df, E, A, edge_totals(E, A), edge_permission(df, qstate), idx[k], "reconstructed")
+            except Exception as e:
+                print("Edge score backfill failed for", d, repr(e))
+            if sig_first and d > sig_first and d not in sig_days:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    s2 = _v4_record_signals(df, idx[k], qstate, themes)
+                s2.loc[(s2.date == d), "source"] = "reconstructed"
+                s2.to_csv(SIG_FILE, index=False)
+                print("  signal gap filled for", d)
+            done += 1
+        except Exception as e:
+            print("Backfill failed for", d, repr(e))
+    left = len(todo) - done
+    print(f"Backfill: {done} day(s) reconstructed in {time.time() - t0:.0f}s, {left} still missing")
+    return {"done": done, "left": left, "target": BACKFILL_DAYS}
+
+
+# ------------------------------------------------------------------ keep prices for stocks that were scored (survivorship)
+_v6_download_prices = download_prices
+
+
+def download_prices(tickers, chunk=250):
+    tickers = list(tickers)
+    extra = set()
+    try:
+        if os.path.isdir(SCORE_DIR):
+            for fn in sorted(os.listdir(SCORE_DIR))[-70:]:
+                if fn.endswith(".csv.gz"):
+                    extra |= set(pd.read_csv(os.path.join(SCORE_DIR, fn), usecols=["ticker"]).ticker.astype(str))
+        extra -= set(tickers)
+        if os.path.exists(SIG_FILE):
+            extra -= set(pd.read_csv(SIG_FILE, usecols=["ticker"]).ticker.astype(str))
+    except Exception as e:
+        print("score tickers not added:", repr(e))
+        extra = set()
+    if extra:
+        print(f"  + {len(extra)} scored tickers that are no longer in the universe")
+    return _v6_download_prices(tickers + sorted(extra), chunk)
+
+
+# ------------------------------------------------------------------ build v6
+_v6_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v6_build(u, o, h, l, c, v, themes, demo)
+    t0 = time.time()
+    try:
+        D6 = edge_layer(df, o, h, l, c, v, demo)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("Edge Score layer failed (rest of the app is fine):", repr(e))
+        return df, gdf, path
+    with open(path, encoding="utf-8") as fh:
+        html = fh.read()
+    k = html.rfind("</script></body>")
+    html = html[:k] + "var D6=" + json.dumps(clean(D6), separators=(",", ":")) + ";" + V6_JS + html[k:]
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(html)
+    print(f"v6 Edge Score layer: {time.time() - t0:.0f}s")
+    return df, gdf, path
+
+
+def edge_layer(df, o, h, l, c, v, demo):
+    asof = c.index[-1]
+    status = "official" if demo else bar_status(asof)
+    real = (not demo) or os.environ.get("V5_TEST") == "1"
+    regime, _ = market_regime(c, df)
+    qstate = next((r["state"] for r in regime if r["etf"] == "QQQ"), "N/A")
+    E, A, X = edge_score(df, c, h, l, v, live=not demo, asof=asof.normalize())
+    tot = edge_totals(E, A)
+    perm = edge_permission(df, qstate)
+    liq = _liq_mask(df)
+    saved = False
+    if real and status == "official":
+        saved = save_scores(df, E, A, tot, perm, asof, "live")
+    study = None
+    if real:
+        try:
+            study = edge_study(c, h, l, asof)
+        except Exception as e:
+            print("Edge study skipped:", repr(e))
+    try:
+        corr = edge_corr(E, A, liq)
+    except Exception as e:
+        print("corr skipped", repr(e))
+        corr = []
+    r2 = lambda z: None if z is None or z != z else round(float(z), 2)
+    S6 = {}
+    for i, t in enumerate(E.index):
+        e = [round(float(z), 2) for z in E.iloc[i].values]
+        a = "".join("1" if z == 1 else "h" if z == 0.5 else "0" for z in A.iloc[i].values)
+        x = X.iloc[i]
+        S6[t] = [e, a, [r2(x.uvol), r2(x.rx), r2(x.big), r2(x["keep"]), None if x.big_ago != x.big_ago else int(x.big_ago),
+                        r2(x.eg0), r2(x.eg1), r2(x.rg0), r2(x.rg1), None if x.run != x.run else int(x.run), r2(x.age), r2(x.surp), x.pat if isinstance(x.pat, str) else ""],
+                 perm.iloc[i]]
+    lt = tot[liq]
+    dist = {g: int((lt.grade == g).sum()) for _, g in EDGE_GRADES}
+    print(f"Edge Score: {int(lt.complete.sum())} complete / {int(liq.sum())} liquid · grades {dist}" + (" · saved" if saved else ""))
+    n_sc = len([f for f in os.listdir(SCORE_DIR) if f.endswith(".csv.gz")]) if os.path.isdir(SCORE_DIR) else 0
+    return {"v": EDGE_VERSION, "items": EDGE_ITEMS, "cats": EDGE_CATS, "grades": EDGE_GRADES, "complete": EDGE_COMPLETE,
+            "s": S6, "qqq": qstate, "ready": edge_ready(A, liq), "n_liq": int(liq.sum()), "corr": corr, "study": study,
+            "saved": saved, "bar": status, "n_files": n_sc, "dist": dist}
