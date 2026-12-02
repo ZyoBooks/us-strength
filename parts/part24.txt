@@ -166,9 +166,3 @@ RENDER.val=()=>{const V=D5.val||{checks:[]},A=D5.audit||{};
   <p class="note"><b>Timing.</b> The nightly build runs at 22:30 UTC (05:30 Bangkok) = 17:30 New York in winter / 18:30 in summer, after the 16:00 close. A manual run during US hours is labelled INTRADAY everywhere and is not stored. A run before 9:30 New York drops any placeholder bar for the new day. Market holidays 2026–2027 are built in; early-close days use 13:00.</p>`;
   $('#val-body').innerHTML=h};
 """
-
-
-# ================================================================== run
-if __name__ == "__main__":
-    main()
-    write_app_files()
