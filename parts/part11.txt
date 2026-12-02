@@ -1,0 +1,120 @@
+_v3_compute_stocks = compute_stocks
+
+
+def compute_stocks(u, o, h, l, c, v):
+    df, scores, series = _v3_compute_stocks(u, o, h, l, c, v)
+    tk = list(df.ticker)
+    O, H, L, C, V = o[tk].ffill(), h[tk].ffill(), l[tk].ffill(), c[tk].ffill(), v[tk].fillna(0)
+    f = {}
+    # ---- RS history / acceleration
+    rsd = rs_daily(C)
+    RS = rsd.iloc[-1]
+    for n in [1, 5, 10, 20, 63, 252]:
+        ago = rsd.iloc[-1 - n] if len(rsd) > n else pd.Series(np.nan, index=C.columns)
+        if n in (5, 10, 20, 63, 252):
+            f[f"RS_{n}d"] = ago
+        if n in (1, 5, 10, 20):
+            f[f"dRS{n}"] = RS - ago
+    f["rs_accel"] = (RS - f["RS_10d"]) - (f["RS_10d"] - f["RS_20d"])
+    f["rs_accel_rank"] = prank(f["dRS20"].fillna(-99) + 0.5 * f["rs_accel"].fillna(0)).round()
+    rs_max63 = rsd.iloc[-63:].max()
+    # ---- RS line (price / benchmark)
+    bench = c[BENCH].ffill()
+    rl = C.div(bench, axis=0)
+    for n in [20, 63, 252]:
+        f[f"rl_nh{n}"] = rl.iloc[-1] >= rl.iloc[-n:].max() * 0.999
+    f["rsl_spy_1m"] = (rl.iloc[-1] / rl.iloc[-22] - 1) * 100
+    if "QQQ" in c:
+        f["rsl_qqq_1m"] = (C.iloc[-1] / C.iloc[-22] - c["QQQ"].ffill().iloc[-1] / c["QQQ"].ffill().iloc[-22]) * 100
+    f["rs_nh_before_price"] = f["rl_nh63"] & (C.iloc[-1] < C.iloc[-63:].max() * 0.97)
+    sec_etf = {s: e for e, s in SECTOR_ETFS.items()}
+    sm = df.set_index("ticker")["sector"]
+    r1m = C.iloc[-1] / C.iloc[-22] - 1
+    etf1m = {s: (c[e].ffill().iloc[-1] / c[e].ffill().iloc[-22] - 1) for s, e in sec_etf.items() if e in c}
+    f["rs_vs_sector_1m"] = (r1m - sm.map(etf1m)) * 100
+    ind = df.set_index("ticker")["industry"]
+    f["rs_vs_industry_1m"] = (r1m - r1m.groupby(ind).transform("median")) * 100
+    # ---- volatility & liquidity
+    adr = (H / L - 1) * 100
+    for n in [5, 10, 20]:
+        f[f"adr{n}"] = adr.iloc[-n:].mean()
+    tr = pd.concat([(H - L), (H - C.shift()).abs(), (L - C.shift()).abs()]).groupby(level=0).max().reindex(C.index)
+    f["atr_pct"] = tr.iloc[-14:].mean() / C.iloc[-1] * 100
+    f["avgv20"], f["avgv50"] = V.iloc[-20:].mean() / 1e6, V.iloc[-50:].mean() / 1e6
+    f["adv20"] = (C * V).iloc[-20:].mean() / 1e6
+    ema10, ema20 = C.ewm(span=10, adjust=False).mean(), C.ewm(span=20, adjust=False).mean()
+    for n in [10, 20, 50, 200]:
+        s = C.rolling(n).mean().iloc[-1]
+        f[f"d_sma{n}"] = (C.iloc[-1] / s - 1) * 100
+    f["d_ema10"], f["d_ema20"] = (C.iloc[-1] / ema10.iloc[-1] - 1) * 100, (C.iloc[-1] / ema20.iloc[-1] - 1) * 100
+    # ---- demand footprints
+    vmax = V.max()
+    f["hve"] = V.iloc[-5:].max() >= vmax * 0.999
+    f["hv1"] = V.iloc[-5:].max() >= V.iloc[-252:].max() * 0.999
+    first = C.apply(lambda s: s.first_valid_index())
+    f["hvipo"] = f["hve"] & (first > C.index[0])
+    f["rvol20"] = V.iloc[-1] / V.iloc[-21:-1].mean()
+    f["rvol50"] = V.iloc[-1] / V.iloc[-51:-1].mean()
+    f["gap_pct"] = (O.iloc[-1] / C.iloc[-2] - 1) * 100
+    rng = H - L
+    f["range_exp"] = rng.iloc[-1] / rng.iloc[-21:-1].mean()
+    clv = ((C - L) / rng.replace(0, np.nan)).clip(0, 1)
+    f["clv"], f["clv10"] = clv.iloc[-1], clv.iloc[-10:].mean()
+    up = C.diff() > 0
+    f["ud_vol50"] = V.where(up).iloc[-50:].sum() / V.where(~up).iloc[-50:].sum().replace(0, np.nan)
+    f["hh_hl"] = (L.iloc[-10:].min() > L.iloc[-20:-10].min()) & (H.iloc[-10:].max() > H.iloc[-20:-10].max())
+    f["pb20"] = (C.iloc[-20:] / C.iloc[-20:].cummax() - 1).min() * 100
+    f["dryup"] = V.iloc[-5:].mean() / V.iloc[-50:].mean()
+    br = bench.pct_change()
+    weak = br.iloc[-63:] <= -0.01
+    sr = C.pct_change().iloc[-63:]
+    f["ddrs"] = (sr[weak].mean() - br.iloc[-63:][weak].mean()) * 100 if weak.any() else pd.Series(np.nan, index=C.columns)
+    lo20, hi20 = C.iloc[-20:].min(), C.iloc[-20:].max()
+    f["recovery"] = ((C.iloc[-1] - lo20) / (hi20 - lo20).replace(0, np.nan) * 100)
+    dm = pd.DataFrame({
+        "rvol": prank(f["rvol20"]), "udv": prank(f["ud_vol50"]), "clv": prank(f["clv10"]),
+        "ddrs": prank(f["ddrs"]), "hv": prank(V.iloc[-10:].max() / V.iloc[-252:].max()),
+        "rexp": prank((rng.iloc[-5:].max()) / rng.iloc[-25:-5].mean())}).fillna(0).round()
+    f["dm"] = pd.Series({t: [int(x) for x in dm.loc[t]] for t in dm.index})
+    f["demand"] = (dm @ np.array([15, 20, 15, 20, 15, 15]) / 100).round()
+    # ---- contraction
+    def rg(n):
+        return (H.iloc[-n:].max() / L.iloc[-n:].min() - 1) * 100
+    for n in [3, 5, 10, 20]:
+        f[f"rg{n}"] = rg(n)
+    f["rg3_10"], f["rg5_20"] = f["rg3"] / f["rg10"], f["rg5"] / f["rg20"]
+    f["adr5_20"] = f["adr5"] / f["adr20"]
+    f["v5_20"] = V.iloc[-5:].mean() / V.iloc[-20:].mean()
+    f["body5"] = ((C - O).abs() / rng.replace(0, np.nan)).iloc[-5:].mean() * 100
+    sma20 = C.rolling(20).mean()
+    bbw = 4 * C.rolling(20).std() / sma20
+    f["bbw_pct"] = (bbw.iloc[-252:].rank(pct=True).iloc[-1] * 100)
+    f["d_hi20"] = (C.iloc[-1] / H.iloc[-20:].max() - 1) * 100
+    pm = (C / C.shift(20) - 1).iloc[-60:].max() * 100
+    f["power_move"] = pm
+    f["tight"] = pd.concat([prank(f["rg5_20"], True), prank(f["adr5_20"], True), prank(f["v5_20"], True),
+                            100 - f["bbw_pct"], prank(f["d_hi20"])], axis=1).mean(axis=1).round()
+    f["inside_day"] = (H.iloc[-1] < H.iloc[-2]) & (L.iloc[-1] > L.iloc[-2])
+    f["nr4"] = rng.iloc[-1] <= rng.iloc[-4:].min()
+    f["nr7"] = rng.iloc[-1] <= rng.iloc[-7:].min()
+    f["tight_shelf"] = (f["rg5"] <= 1.5 * f["adr20"]) & (f["d_hi20"] >= -5)
+    f["bull_flag"] = (pm >= 25) & (f["d_hi20"] >= -15) & (f["rg5_20"] < 0.5) & (f["v5_20"] < 0.9)
+    f["triangle"] = (H.iloc[-10:].max() < H.iloc[-20:-10].max()) & (L.iloc[-10:].min() > L.iloc[-20:-10].min())
+    f["htf"] = ((C.iloc[-40:].max() / C.iloc[-60:-20].min() - 1) >= 0.9) & (C.iloc[-1] >= 0.75 * C.iloc[-40:].max()) & (f["rg10"] < 25)
+    f["deal_pin"] = (f["adr20"] < 0.8) & (r1m.abs() < 0.02)
+    # ---- leader class
+    hidden = f["rs_nh_before_price"] & (RS >= 70)
+    cls = np.select([(rs_max63 >= 85) & (RS <= rs_max63 - 15) & (f["dRS20"] < 0), hidden,
+                     (f["dRS20"] >= 15) & (RS >= 60) & (f["rsl_spy_1m"] > 0), (RS >= 85) & (f["RS_20d"] >= 80)],
+                    ["Fading", "Hidden", "Emerging", "Established"], default="")
+    f["leader"] = pd.Series(cls, index=C.columns)
+    f["rs_max63"] = rs_max63
+    f["spark"] = pd.Series({t: [int(x) if x == x else None for x in rsd[t].iloc[-60:]] for t in C.columns})
+    for n in [20, 50, 200]:
+        f[f"above{n}"] = f[f"d_sma{n}"] > 0
+    f["ret_1w_%"] = (C.iloc[-1] / C.iloc[-6] - 1) * 100
+    f["low_today"] = L.iloc[-1]
+    for k, s in f.items():
+        df[k] = df.ticker.map(s)
+    df.attrs["rsd"] = rsd
+    return df, scores, series
