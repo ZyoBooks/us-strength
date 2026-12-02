@@ -1,0 +1,95 @@
+# ================================================================== v4 build
+_v3_chart_payload = chart_payload
+
+
+def chart_payload(df, series, max_per_status=80):
+    out, rng = _v3_chart_payload(df, series, max_per_status)
+    o, h, l, c, ema21, sma50 = series
+    liq = df[df.avg_dollar_vol_M >= 5]
+    want = []
+    for k in "ABCDEFGHI":
+        want += list(liq[liq.pre.apply(lambda p: k in (p or []))].sort_values("RS", ascending=False).ticker.head(30))
+    for k in ["Emerging", "Hidden", "Established", "Fading"]:
+        want += list(liq[liq.leader == k].sort_values("RS", ascending=False).ticker.head(20))
+    want += list(liq.sort_values("tight", ascending=False).ticker.head(30))
+    want += list(liq.sort_values("demand", ascending=False).ticker.head(30))
+    n = 126
+    for t in dict.fromkeys(want):
+        if t in out or t not in c.columns:
+            continue
+        out[t] = {k: s[t].iloc[-n:].round(2).tolist() for k, s in
+                  [("o", o), ("h", h), ("l", l), ("c", c), ("e", ema21), ("s", sma50)]}
+    return out, rng
+
+
+NEW_COLS = ["RS_5d", "RS_10d", "RS_20d", "RS_63d", "RS_252d", "dRS1", "dRS5", "dRS10", "dRS20", "rs_accel",
+            "rs_accel_rank", "rl_nh20", "rl_nh63", "rl_nh252", "rsl_spy_1m", "rsl_qqq_1m", "rs_nh_before_price",
+            "rs_vs_sector_1m", "rs_vs_industry_1m", "adr5", "adr10", "adr20", "atr_pct", "avgv20", "avgv50", "adv20",
+            "d_sma10", "d_sma20", "d_sma50", "d_sma200", "d_ema10", "d_ema20", "hve", "hv1", "hvipo", "rvol20", "rvol50",
+            "gap_pct", "range_exp", "clv", "clv10", "ud_vol50", "hh_hl", "pb20", "dryup", "ddrs", "recovery", "dm",
+            "demand", "rg3", "rg5", "rg10", "rg20", "rg3_10", "rg5_20", "adr5_20", "v5_20", "body5", "bbw_pct", "d_hi20",
+            "power_move", "tight", "inside_day", "nr4", "nr7", "tight_shelf", "bull_flag", "triangle", "htf", "deal_pin",
+            "leader", "rs_max63", "spark", "above20", "above50", "above200", "ret_1w_%", "pre", "theme_rs", "post_gap"]
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    print("Computing stock metrics (v4)...")
+    df, scores, series = compute_stocks(u, o, h, l, c, v)
+    df = post_gap(df, o, c, v)
+    print("Computing groups, breadth, regime...")
+    gdf = compute_groups(u, c, scores, themes, df)
+    gdf["top"] = gdf["top"].astype(object)
+    gdf = theme_median_rs(gdf, df, scores, themes)
+    members = group_members(u, df, themes)
+    gdf = group_breadth(gdf, df, members, c)
+    regime, breadth = market_regime(c, df)
+    qstate = next((r["state"] for r in regime if r["etf"] == "QQQ"), "N/A")
+    df = presets(df, gdf, members, regime)
+    charts, chart_range = chart_payload(df, series)
+    asof = c.index[-1]
+    os.makedirs(OUT_DIR, exist_ok=True)
+
+    # ---- research database (real runs only)
+    sig = record_signals(df, asof, qstate, themes) if not demo else pd.DataFrame()
+    if not demo:
+        snap = os.path.join(RESEARCH_DIR, "daily", asof.strftime("%Y-%m-%d") + ".csv.gz")
+        os.makedirs(os.path.dirname(snap), exist_ok=True)
+        if not os.path.exists(snap):
+            cols = ["ticker", "price", "RS", "dRS5", "dRS20", "rs_accel", "demand", "tight", "adr20", "adv20",
+                    "rvol20", "hv1", "hve", "leader", "pre", "industry", "sector"]
+            df[[k for k in cols if k in df]].assign(regime=qstate).to_csv(snap, index=False, compression="gzip")
+    ft, _ = follow_through(sig, c, h, l)
+    stats = signal_stats(ft)
+    if len(ft):
+        ft.to_csv(os.path.join(OUT_DIR, "signals_followthrough.csv"), index=False)
+
+    df.drop(columns=["spark", "dm"]).to_csv(os.path.join(OUT_DIR, "rs_ratings.csv"), index=False)
+    gdf.drop(columns=["tail"]).to_csv(os.path.join(OUT_DIR, "groups.csv"), index=False)
+    keep = ["ticker", "name", "sector", "industry", "price", "chg_1d_%", "ret_1m_%", "ret_3m_%",
+            "ret_6m_%", "RS", "RS_change", "momentum", "%_from_52w_high", "vs_50dma_%",
+            "avg_dollar_vol_M", "vol_ratio", "trend_template", "new_52w_high", "near_52w_high",
+            "pocket_pivot", "darvas_box", "vcp", "extended", "status", "base", "breakout_vol",
+            "near_breakout", "breakout_today", "ep_date", "ep_ago", "ep_move", "ep_vol", "ep_gap",
+            "ep_since", "ep_state", "rs_vs_avg", "stage"] + NEW_COLS
+    x = df[[k for k in keep if k in df]].copy()
+    num = x.select_dtypes("number").columns
+    x[num] = x[num].round(2)
+    stocks = x.astype(object).where(x.notna(), None).to_dict("records")
+    groups = gdf.astype(object).where(gdf.notna(), None).to_dict("records")
+    prev = {p: (asof - pd.tseries.offsets.BDay(n)).strftime("%d %b") for p, n in PERIODS.items()}
+    research = {"stats": stats, "n": int(len(sig)), "days": int(sig.date.nunique()) if len(sig) else 0,
+                "first": str(sig.date.min()) if len(sig) else None, "names": SCAN_NAMES}
+    meta = {"generated": dt.datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC"), "source": "Yahoo Finance (yfinance), split/dividend-adjusted",
+            "universe": "S&P 500 + 400 + 600 (Wikipedia) + theme tickers", "n_ranked": int(len(df)),
+            "n_listed": int(len(u)), "asof_iso": asof.strftime("%Y-%m-%d")}
+    data = clean({
+        "asof": asof.strftime("%d %b %Y"), "asof_short": asof.strftime("%d %b"), "prev": prev,
+        "demo": demo, "stocks": stocks, "groups": groups, "charts": charts, "chart_range": chart_range,
+        "regime": regime, "breadth": breadth, "research": research, "meta": meta, "themes": themes,
+    })
+    html = TEMPLATE.replace("__DATA__", json.dumps(data, separators=(",", ":")))
+    html = html.replace("</script></body>", SCAN_JS + V4_JS_A + V4_JS_A2 + V4_JS_B + V4_JS_C + V4_JS_D + "</script></body>")
+    path = os.path.join(OUT_DIR, "dashboard.html")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(html)
+    return df, gdf, path
