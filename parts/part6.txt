@@ -11,6 +11,47 @@ function showScan(i){
 SCANS.forEach(([n,,f],i)=>{const b=el('button',{className:'chip'},`${n}<b>${D.stocks.filter(s=>liquid(s)&&f(s)).length}</b>`);b.onclick=()=>showScan(i);$('#scanchips').append(b)});
 showScan(0);
 
+/* ---------- RRG v2 view: tails only for the tapped group (or all when 6W tails is on) ---------- */
+var gSel=null;
+function renderRRG(){
+  seg($('#rrgkind'),['All','Sectors','Industries','Themes'],gK,k=>{gK=k;gSel=null;renderRRG()});
+  $('#rrgtitle').textContent=(gK==='All'?'Group':gK.replace(/s$/,'').replace('Industrie','Industry'))+' rotation';
+  $('#phf').innerHTML='';['All','Leading','Improving','Weakening','Lagging'].forEach(p=>{const b=el('button',{className:'ph '+p+(p===gPh?' on':''),textContent:(p==='All'?'':'● ')+p});b.onclick=()=>{gPh=p;renderRRG()};$('#phf').append(b)});
+  const g=D.groups.filter(x=>(gK==='All'||x.kind===gK)&&x.tail&&x.tail.length);
+  const gp=gPh==='All'?g:g.filter(x=>x.phase===gPh);
+  const allT=$('#tails').checked, showT=x=>allT||x.name===gSel;
+  const pts=gp.flatMap(x=>showT(x)?x.tail:[x.tail[x.tail.length-1]]);
+  const W=360,H=360,pad=14,PH2=H-2*pad-16;
+  const mx=Math.max(0.6,...pts.map(p=>Math.abs(p[0]-100)))*1.18,my=Math.max(0.6,...pts.map(p=>Math.abs(p[1]-100)))*1.18;
+  const X=v=>pad+(v-100+mx)/(2*mx)*(W-2*pad),Y=v=>pad+(100+my-v)/(2*my)*PH2;const placed=[];
+  let s=`<svg viewBox="0 0 ${W} ${H}" width="100%"><rect x="${pad}" y="${pad}" width="${(W-2*pad)/2}" height="${PH2/2}" fill="#142036"/>
+  <rect x="${W/2}" y="${pad}" width="${(W-2*pad)/2}" height="${PH2/2}" fill="#13261d"/>
+  <rect x="${pad}" y="${pad+PH2/2}" width="${(W-2*pad)/2}" height="${PH2/2}" fill="#2a1618"/>
+  <rect x="${W/2}" y="${pad+PH2/2}" width="${(W-2*pad)/2}" height="${PH2/2}" fill="#2a2214"/>
+  <text x="${pad+8}" y="${pad+18}" fill="#8fb4ef" font-size="14" font-weight="700">Improving</text><text x="${W-pad-8}" y="${pad+18}" fill="#6fd39f" font-size="14" font-weight="700" text-anchor="end">Leading</text>
+  <text x="${pad+8}" y="${pad+PH2-8}" fill="#ef8a84" font-size="14" font-weight="700">Lagging</text><text x="${W-pad-8}" y="${pad+PH2-8}" fill="#eec170" font-size="14" font-weight="700" text-anchor="end">Weakening</text>
+  <text x="${W/2}" y="${H-2}" fill="#8a909a" font-size="11" text-anchor="middle">RS-Ratio → vs S&amp;P 500 · ↑ RS-Momentum (weekly)</text>`;
+  const lbl=gp.length<=20;
+  gp.forEach(x=>{const c=PH[x.phase],t=x.tail,l=t[t.length-1],sel=x.name===gSel;
+    if(showT(x)&&t.length>1)s+=`<polyline fill="none" stroke="${c}" stroke-opacity="${sel?1:.5}" stroke-width="${sel?2.2:1.4}" points="${t.map(p=>X(p[0])+','+Y(p[1])).join(' ')}"/>`+t.slice(0,-1).map(p=>`<circle cx="${X(p[0])}" cy="${Y(p[1])}" r="2.2" fill="${c}"/>`).join('');
+    const cx=X(l[0]),cy=Y(l[1]),r=sel?7:5.5;
+    s+=`<g data-n="${x.name.replace(/"/g,'')}" style="cursor:pointer"><title>${x.name} (${x.kind}) RS ${x.RS}</title><circle cx="${cx}" cy="${cy}" r="14" fill="transparent"/><rect x="${cx-r}" y="${cy-r}" width="${2*r}" height="${2*r}" transform="rotate(45 ${cx} ${cy})" fill="${c}" stroke="${sel?'#fff':'#000'}" stroke-width="${sel?2:1}"/></g>`;
+    if(!(lbl||sel))return;
+    const right=cx>W*0.62,lw=x.name.length*5.8,lx0=right?cx-10-lw:cx+10;let ly=cy+4;
+    for(const d of [0,12,-12,24,-24,36,-36,48,-48]){const yy=cy+4+d;if(!placed.some(q=>Math.abs(q[1]-yy)<11&&lx0<q[0]+q[2]&&q[0]<lx0+lw)){ly=yy;break}}
+    placed.push([lx0,ly,lw]);
+    s+=`<text x="${right?cx-10:cx+10}" y="${ly}" fill="#e8eaed" font-size="${sel?11.5:10.5}" font-weight="${sel?800:600}" text-anchor="${right?'end':'start'}" paint-order="stroke" stroke="#0b0d10" stroke-width="3">${x.name}</text>`});
+  $('#rrg').innerHTML=s+'</svg><div class="mut" style="font-size:12px;margin-top:4px">Tap a marker or a row to show its 6-week tail.</div>';
+  $('#rrg').querySelectorAll('g[data-n]').forEach(n=>n.onclick=()=>{gSel=gSel===n.dataset.n?null:n.dataset.n;renderRRG()});
+  const order=['Leading','Improving','Weakening','Lagging'];let h=`<table><tr><th>${gK==='All'?'Group':gK.replace(/s$/,'').replace('Industrie','Industry')}</th><th>RS</th><th>1M</th><th>3M</th><th>6M</th><th>ΔRS</th></tr>`;
+  order.filter(p=>gPh==='All'||p===gPh).forEach(p=>{const r=g.filter(x=>x.phase===p).sort((a,b)=>(b.RS??0)-(a.RS??0));if(!r.length)return;
+    h+=`<tr class="grp"><td colspan="6"><span class="badge" style="color:${PH[p]};border-color:${PH[p]}">● ${p}</span> <span class="mut">${r.length}</span></td></tr>`;
+    r.forEach(x=>h+=`<tr data-n="${x.name.replace(/"/g,'')}" style="cursor:pointer${x.name===gSel?';background:#1b2538':''}"><td>${x.name}<div class="mut" style="font-size:11px">${gK==='All'?x.kind+' · ':''}${(x.top||[]).slice(0,3).join(' ')}</div></td><td>${rsB(x.RS)}</td><td class="${pc(x.r1m)}">${fmt(x.r1m)}%</td><td class="${pc(x.r3m)}">${fmt(x.r3m)}%</td><td class="${pc(x.r6m)}">${fmt(x.r6m)}%</td><td class="${pc(x.dRS)}">${fmt(x.dRS,0)}</td></tr>`)});
+  $('#gtable').innerHTML=h+'</table>';
+  $('#gtable').querySelectorAll('tr[data-n]').forEach(n=>n.onclick=()=>{gSel=gSel===n.dataset.n?null:n.dataset.n;renderRRG();$('#rrg').scrollIntoView({behavior:'smooth'})});
+}
+$('#tails').checked=false;renderRRG();
+
 /* ---------- stocks ---------- */
 function renderStk(){
   const q=$('#q').value.trim().toLowerCase(),m=+$('#minrs').value;
