@@ -1,0 +1,112 @@
+.tags{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}.tag{border-radius:999px;padding:2px 9px;font-size:12px;border:1px solid}
+.t-g{color:var(--g);border-color:#1f5c3e;background:#10261b}.t-b{color:var(--b);border-color:#284a78;background:#101c2c}.t-r{color:var(--r);border-color:#6b2a27;background:#2a1312}.t-a{color:var(--a);border-color:#6b5320;background:#2a2110}
+nav{position:fixed;bottom:0;left:0;right:0;background:#0f1216;border-top:1px solid var(--line);display:flex;justify-content:space-around;padding:8px 0 calc(8px + env(safe-area-inset-bottom))}
+nav button{background:none;border:0;color:var(--mut);font-size:13px;padding:8px 14px;border-radius:12px;cursor:pointer}nav button.on{background:#1b2538;color:#cfe0ff}
+.page{display:none}.page.on{display:block}
+select,input{background:var(--chip);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:14px}
+.ctl{display:flex;gap:8px;align-items:center;margin:8px 12px;flex-wrap:wrap}
+.foot{color:var(--mut);font-size:12px;text-align:center;padding:16px}
+.toast{position:fixed;bottom:90px;left:50%;transform:translateX(-50%);background:#e8eaed;color:#000;padding:8px 14px;border-radius:10px;display:none}
+</style></head><body>
+<header><div class="logo">US STRENGTH<small>RS scanner · vs S&amp;P 500</small></div><div class="pill" id="asof"></div></header>
+<div id="demo"></div>
+
+<!-- HOME -->
+<section class="page on" id="pg-home">
+  <div class="card" style="padding:10px 12px"><div class="row" id="today"></div></div>
+  <div class="card mv"><div style="display:flex;justify-content:space-between"><div><h2>Where money is moving</h2><div class="mut" id="mvdates"></div></div></div>
+    <div class="row" style="margin-top:12px"><div class="seg" id="mvkind"></div><div class="seg" id="mvper"></div></div>
+    <div id="mvbody"></div></div>
+  <div class="card" style="padding:12px"><h2>Breakout tracker</h2>
+    <div class="row" style="margin-top:8px" id="bkst"></div>
+    <div class="ctl" style="margin:10px 0 0"><span class="mut">Sort</span><select id="bksort">
+      <option value="RS">RS</option><option value="momentum">Momentum</option><option value="breakout_vol">Breakout vol</option>
+      <option value="vs_50dma_%">vs 50 DMA</option><option value="chg_1d_%">1D change</option></select>
+      <button class="chip" id="copytv">Copy tickers</button></div></div>
+  <div id="bklist"></div>
+</section>
+
+<!-- SECTORS -->
+<section class="page" id="pg-sec">
+  <div class="card"><h2 id="rrgtitle">Theme rotation</h2>
+    <div class="row" style="margin:8px 0" id="phf"></div>
+    <div class="row" style="margin-bottom:6px"><div class="seg" id="rrgkind"></div>
+      <label class="mut" style="display:flex;align-items:center;gap:6px;flex:none"><input type="checkbox" id="tails" checked> 6W tails</label></div>
+    <div id="rrg"></div></div>
+  <div class="card" style="padding:12px 10px"><div class="tw" id="gtable"></div><div class="mut" style="font-size:11px;margin-top:6px">ΔRS = change vs 1 week ago · group RS ranked against all stocks</div></div>
+</section>
+
+<!-- SCANS -->
+<section class="page" id="pg-scan">
+  <div class="card" style="padding:10px 12px"><div class="row" id="scanchips"></div><div class="mut" id="scandesc" style="margin-top:8px"></div></div>
+  <div class="card"><div class="tw" id="scantable"></div></div>
+</section>
+
+<!-- STOCKS -->
+<section class="page" id="pg-stk">
+  <div class="ctl"><input id="q" placeholder="Search ticker / name / sector" style="flex:1;min-width:180px">
+    <select id="minrs"><option value="0">All RS</option><option value="70">RS ≥ 70</option><option value="80">RS ≥ 80</option><option value="90">RS ≥ 90</option></select></div>
+  <div id="stklist"></div>
+</section>
+
+<nav><button data-p="home" class="on">Home</button><button data-p="scan">Scans</button><button data-p="sec">Sectors</button><button data-p="stk">Stocks</button></nav>
+<div class="toast" id="toast"></div>
+<div class="foot">For education and research only. Not investment advice.</div>
+
+<script>
+const D=__DATA__;
+const $=s=>document.querySelector(s), el=(t,a={},h='')=>{const e=document.createElement(t);Object.assign(e,a);if(h)e.innerHTML=h;return e};
+const fmt=(v,d=1,s=true)=>v==null?'–':(s&&v>0?'+':'')+v.toFixed(d);
+const pc=v=>v==null?'':v>0?'up':v<0?'dn':'';
+const rsCol=v=>v==null?'#444':v>=80?'#1f8a52':v>=60?'#3c7d5a':v>=40?'#b86a1e':'#c0392b';
+const rsB=v=>`<span class="rs" style="background:${rsCol(v)}">${v??'–'}</span>`;
+const PH={Leading:'var(--g)',Improving:'var(--b)',Weakening:'var(--a)',Lagging:'var(--r)'};
+const S=Object.fromEntries(D.stocks.map(s=>[s.ticker,s]));
+$('#asof').textContent='Close · '+D.asof_short;
+if(D.demo)$('#demo').innerHTML='<div class="demo">DEMO DATA — fake tickers, not real prices</div>';
+function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';setTimeout(()=>t.style.display='none',1600)}
+function seg(host,opts,cur,cb){host.innerHTML='';opts.forEach(o=>{const b=el('button',{textContent:o});if(o===cur)b.className='on';b.onclick=()=>cb(o);host.append(b)})}
+
+/* ---------- nav ---------- */
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('on',x===b));
+  document.querySelectorAll('.page').forEach(p=>p.classList.toggle('on',p.id==='pg-'+b.dataset.p));scrollTo(0,0)});
+function go(p){document.querySelector(`nav button[data-p="${p}"]`).click()}
+
+/* ---------- today chips ---------- */
+const SCANS=[
+ ['Near 52-week high','Within 5% of the 52-week high',s=>s.near_52w_high],
+ ['Near breakout','Basing, within 3% of the pivot',s=>s.near_breakout],
+ ['Breakout today','Closed above 30-day high on ≥1.4× volume',s=>s.breakout_today],
+ ['VCP','Contracting ranges, volume drying up, near highs',s=>s.vcp],
+ ['Trend template','Minervini stage-2 uptrend + RS ≥ 70',s=>s.trend_template],
+ ['Pocket pivot','Up-day volume > largest down-day volume of last 10 days (RS ≥ 70)',s=>s.pocket_pivot&&s.RS>=70],
+ ['Darvas box','Tight 15-day box within 10% of 52w high (RS ≥ 70)',s=>s.darvas_box&&s.RS>=70],
+ ['New 52-week high','Closed at a 52-week high',s=>s.new_52w_high],
+ ['RS rising','RS ≥ 60, biggest RS gain vs 1 month ago',s=>s.RS>=60&&s.RS_change>=15],
+ ['Top RS','RS 95–99',s=>s.RS>=95],
+];
+const liquid=s=>(s.avg_dollar_vol_M??0)>=5;
+SCANS.forEach(([n,,f],i)=>{const c=D.stocks.filter(s=>liquid(s)&&f(s)).length;
+  if(i<4){const b=el('button',{className:'chip'},`${n}<b>${c}</b>`);b.onclick=()=>{go('scan');showScan(i)};$('#today').append(b)}});
+
+/* ---------- where money is moving ---------- */
+let mvK='Themes',mvP='1D';
+function renderMove(){
+  seg($('#mvkind'),['Sectors','Industries','Themes'],mvK,k=>{mvK=k;renderMove()});
+  seg($('#mvper'),['1D','1W','3W','6W'],mvP,p=>{mvP=p;renderMove()});
+  $('#mvdates').textContent=D.prev[mvP]+' → '+D.asof_short;
+  const g=D.groups.filter(x=>x.kind===mvK&&x.rank!=null&&x['rank_'+mvP]!=null).map(x=>({...x,d:x['rank_'+mvP]-x.rank}));
+  const up=g.filter(x=>x.d>0).sort((a,b)=>b.d-a.d).slice(0,6), dn=g.filter(x=>x.d<0).sort((a,b)=>a.d-b.d).slice(0,6);
+  const row=x=>`<div class="it"><span>${x.name}</span><span><span class="k">#${x['rank_'+mvP]} → <b style="color:var(--txt)">#${x.rank}</b></span><span class="${x.d>0?'up':'dn'}">${x.d>0?'▲':'▼'}${Math.abs(x.d)}</span></span></div>`;
+  $('#mvbody').innerHTML=`<h4 class="up">CLIMBERS</h4>${up.length?up.map(row).join(''):'<div class="mut" style="padding:8px 0">No group climbed.</div>'}
+  <h4 class="dn">FALLERS</h4>${dn.length?dn.map(row).join(''):'<div class="mut" style="padding:8px 0">No group fell.</div>'}`;
+}
+renderMove();
+
+/* ---------- mini candle chart ---------- */
+function candles(t){
+  const c=D.charts[t]; if(!c) return '<div class="mut" style="padding:20px 0">No chart.</div>';
+  const W=340,H=170,P=48,n=c.c.length,lo=Math.min(...c.l),hi=Math.max(...c.h);
+  const x=i=>4+i*(W-P-8)/n, y=v=>8+(hi-v)/(hi-lo||1)*(H-30), cw=Math.max(1,(W-P-8)/n*0.6);
+  let s=`<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block;margin-top:6px">`;
