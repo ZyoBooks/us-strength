@@ -1,0 +1,505 @@
+# ================================================================== v5: daily action, confluence, ignition, history, validation
+# Everything below reads the same price data as the rest of the scanner. Nothing here changes earlier results.
+import gzip
+import time
+import warnings
+
+warnings.simplefilter("ignore", pd.errors.PerformanceWarning)
+
+ARCH_DIR = os.path.join("research", "archive")            # one compact record per trading day
+BACKFILL_DAYS = int(os.environ.get("BACKFILL_DAYS", "126"))       # target: ~6 months of history
+BACKFILL_PER_RUN = int(os.environ.get("BACKFILL_PER_RUN", "25"))  # days reconstructed per run (newest first)
+BACKFILL_BUDGET = int(os.environ.get("BACKFILL_BUDGET", "720"))   # seconds per run
+CF_KEYS = ["theme", "rs", "accel", "demand", "catalyst", "tight", "adr", "liq", "sma50"]
+CF_NAMES = {"theme": "Strong Theme", "rs": "High RS", "accel": "RS Acceleration", "demand": "Demand Expansion",
+            "catalyst": "Fresh Catalyst", "tight": "Tight Base", "adr": "High ADR", "liq": "Adequate Liquidity",
+            "sma50": "Price > SMA50"}
+CF_RULES = {
+    "theme": "Best theme or industry the stock belongs to (≥3 liquid members) has median RS ≥ 70",
+    "rs": "RS rating ≥ 80",
+    "accel": "RS up ≥ 5 pts in 20 days with positive acceleration, or RS ≥ 90 with RS line at a 63-day high",
+    "demand": "HVE/HV1 in last 5 days with up/down volume ≥ 1.0, or 20D/50D avg volume ≥ 1.2 with up/down volume ≥ 1.2",
+    "catalyst": "Episodic pivot in last 20 sessions still holding, post-gap hold, post-earnings hold (earnings ≤ 20 days ago and price ≥ 3% above pre-earnings close), or catalyst/deal keyword in a headline from the last 14 days (keyword Candidate)",
+    "tight": "Tightness Score ≥ 65 and within 10% of the 20-day high",
+    "adr": "ADR20 ≥ 4%",
+    "liq": "Price ≥ $5 and 20-day average dollar volume ≥ $10M",
+    "sma50": "Close above the 50-day simple moving average",
+}
+TOP_MIN_PASS = 5
+SCAN_FLAGS = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "EP", "BO", "NB", "VCP", "HV", "NH"]
+SCAN_LABEL = {"A": "Emerging Leaders", "B": "Established Leaders", "C": "Hidden Leaders", "D": "Explosive Demand",
+              "E": "Five-Star", "F": "Post-Gap Tight Base", "G": "Momentum Burst", "H": "Theme Re-Ignition",
+              "I": "Deteriorating Leaders", "EP": "Episodic Pivot (new)", "BO": "Breakout today",
+              "NB": "Near breakout", "VCP": "VCP", "HV": "HVE / HV1", "NH": "New 52-week high"}
+_NEWS_CHECKED = set()
+_V5 = {}
+
+
+# ------------------------------------------------------------------ market clock
+def _ny_now():
+    from zoneinfo import ZoneInfo
+    return dt.datetime.now(ZoneInfo("America/New_York"))
+
+
+def bar_status(asof, now=None):
+    """official = the session for `asof` had finished (16:15 NY) when the data was downloaded."""
+    now = now or _ny_now()
+    mins = now.hour * 60 + now.minute
+    if pd.Timestamp(asof).date() == now.date():
+        if mins < 9 * 60 + 30:
+            return "premarket"
+        if mins < 16 * 60 + 15:
+            return "intraday"
+    return "official"
+
+
+# ------------------------------------------------------------------ prices: keep tracking every stored signal
+_v5_download_prices = download_prices
+
+
+def download_prices(tickers, chunk=250):
+    """Adds every ticker ever stored in signals.csv (even if it left the index) so follow-through results
+    of failed or delisted stocks are not silently dropped (survivorship bias). Drops a pre-market placeholder bar."""
+    tickers = list(tickers)
+    extra = []
+    try:
+        if os.path.exists(SIG_FILE):
+            extra = sorted(set(pd.read_csv(SIG_FILE, usecols=["ticker"]).ticker.astype(str)) - set(tickers))
+    except Exception as e:
+        print("signal tickers not added:", repr(e))
+    if extra:
+        print(f"  + {len(extra)} tickers from the signal database that are no longer in the universe")
+    o, h, l, c, v = _v5_download_prices(tickers + extra, chunk)
+    try:
+        last = c.dropna(how="all").index[-1]
+        if bar_status(last) == "premarket":
+            keep = c.index < last
+            print("Dropping pre-market placeholder bar", last.date())
+            o, h, l, c, v = o[keep], h[keep], l[keep], c[keep], v[keep]
+    except Exception as e:
+        print("bar check skipped:", repr(e))
+    return o, h, l, c, v
+
+
+# ------------------------------------------------------------------ news fetch bookkeeping
+_v5_news_one = _news_one
+
+
+def _news_one(t):
+    t, items = _v5_news_one(t)
+    if items:
+        _NEWS_CHECKED.add(t)
+    return t, items
+
+
+# ------------------------------------------------------------------ confluence scanner
+def _tri(cond, need):
+    out = pd.Series(np.where(cond.fillna(False).astype(bool), True, False), index=cond.index, dtype=object)
+    if need is not None and len(need.columns):
+        out[need.isna().any(axis=1)] = None
+    return out
+
+
+def _num(st, col):
+    return pd.to_numeric(st[col], errors="coerce") if col in st else pd.Series(np.nan, index=st.index)
+
+
+def _fresh_news(items, asof, days=14):
+    if not isinstance(items, list) or not items:
+        return []
+    lim = (pd.Timestamp(asof) - pd.Timedelta(days=days)).strftime("%Y-%m-%d")
+    words = [("Deal", w) for w in DEAL_WORDS] + [(k, w) for k, ws in CAT_WORDS.items() for w in ws]
+    hit = []
+    for n in items:
+        if n.get("d") and n["d"] < lim:
+            continue
+        t = (n.get("t") or "").lower()
+        for k, w in words:
+            if w in t and k not in hit:
+                hit.append(k)
+    return hit
+
+
+def confluence(df, gdf, members, c=None, asof=None, live=True):
+    st = df.set_index("ticker")
+    idx = st.index
+    g = gdf[gdf.kind.isin(["Themes", "Industries"])].drop_duplicates(["kind", "name"]).set_index(["kind", "name"])
+    best_rs = pd.Series(np.nan, index=idx)
+    best_nm = pd.Series(None, index=idx, dtype=object)
+    for key, m in members.items():
+        if key[0] == "Sectors" or key not in g.index:
+            continue
+        r = g.loc[key]
+        mr, nl = r.get("med_rs"), r.get("n_liq")
+        if mr is None or mr != mr or (nl or 0) < 3:
+            continue
+        for t in m:
+            if t in idx and not (best_rs[t] >= mr):
+                best_rs[t], best_nm[t] = mr, f"{key[1]} ({'theme' if key[0] == 'Themes' else 'industry'})"
+    RS, d20, acc = _num(st, "RS"), _num(st, "dRS20"), _num(st, "rs_accel")
+    udv, v20, v50 = _num(st, "ud_vol50"), _num(st, "avgv20"), _num(st, "avgv50")
+    tight, dhi, adr = _num(st, "tight"), _num(st, "d_hi20"), _num(st, "adr20")
+    price, adv, d50 = _num(st, "price"), _num(st, "adv20"), _num(st, "d_sma50")
+    rl63 = st["rl_nh63"].fillna(False).astype(bool) if "rl_nh63" in st else pd.Series(False, index=idx)
+    hv = (st["hv1"].fillna(False).astype(bool) | st["hve"].fillna(False).astype(bool))
+    F = pd.DataFrame
+    cf = pd.DataFrame(index=idx)
+    cf["theme"] = _tri(best_rs >= 70, F({"a": best_rs}))
+    cf["rs"] = _tri(RS >= 80, F({"a": RS}))
+    cf["accel"] = _tri(((d20 >= 5) & (acc > 0)) | ((RS >= 90) & rl63), F({"a": d20, "b": acc}))
+    cf["demand"] = _tri((hv & (udv >= 1.0)) | ((v20 / v50 >= 1.2) & (udv >= 1.2)), F({"a": udv, "b": v20, "c": v50}))
+    cf["tight"] = _tri((tight >= 65) & (dhi >= -10), F({"a": tight, "b": dhi}))
+    cf["adr"] = _tri(adr >= 4, F({"a": adr}))
+    cf["liq"] = _tri((price >= 5) & (adv >= 10), F({"a": price, "b": adv}))
+    cf["sma50"] = _tri(d50 > 0, F({"a": d50}))
+    # catalyst: price evidence is available for every stock; news/earnings only where fetched
+    why = {}
+    for t in idx:
+        s = st.loc[t]
+        ev = []
+        if s.get("ep_state") in ("New", "Running", "Holding"):
+            ev.append(f"Episodic pivot {s.get('ep_date')} ({s.get('ep_state')})")
+        if bool(s.get("post_gap")):
+            ev.append("Post-gap hold")
+        if live:
+            le = s.get("last_earn")
+            if isinstance(le, str) and le and c is not None and t in c:
+                try:
+                    p0 = int(c.index.searchsorted(pd.Timestamp(le)))
+                    ds = s.get("days_since_earn")
+                    if p0 > 0 and ds is not None and ds == ds and 0 <= ds <= 20:
+                        pre = c[t].iloc[p0 - 1]
+                        if pre == pre and pre > 0 and s.price >= pre * 1.03:
+                            ev.append(f"Post-earnings hold ({le}, {(s.price / pre - 1) * 100:+.0f}% vs pre-earnings)")
+                except Exception:
+                    pass
+            fr = _fresh_news(s.get("news"), asof or pd.Timestamp.now())
+            if fr:
+                ev.append("Headline keywords: " + ", ".join(fr) + " (Candidate)")
+        checked = live and (t in _NEWS_CHECKED or isinstance(s.get("news"), list))
+        why[t] = (True if ev else (False if checked else None), "; ".join(ev))
+    cf["catalyst"] = pd.Series({t: w[0] for t, w in why.items()}, dtype=object)
+    code = cf[CF_KEYS].apply(lambda r: "".join("-" if x is None else ("1" if x else "0") for x in r), axis=1)
+    out = pd.DataFrame({"cf": code, "cf_n": code.str.count("1"), "cf_f": code.str.count("0"),
+                        "cf_u": code.str.count("-"), "cf_grp": best_nm, "cf_grp_rs": best_rs.round(0),
+                        "cf_cat": pd.Series({t: w[1] for t, w in why.items()})})
+    for k in out:
+        df[k] = df.ticker.map(out[k])
+    return df
+
+
+def top_candidates(df, n=10):
+    """Ranking is fully explainable: most conditions passed, then fewest failed, then RS.
+    Gates: Adequate Liquidity and Price > SMA50 must pass; deal-pinned stocks excluded."""
+    x = df[df.cf.notna()].copy()
+    x = x[(x.cf.str[CF_KEYS.index("liq")] == "1") & (x.cf.str[CF_KEYS.index("sma50")] == "1") & (x.cf_n >= TOP_MIN_PASS)]
+    if "deal_pin" in x:
+        x = x[~x.deal_pin.fillna(False).astype(bool)]
+    x = x.sort_values(["cf_n", "cf_f", "RS"], ascending=[False, True, False])
+    return list(x.ticker.head(n))
+
+
+# ------------------------------------------------------------------ theme ignition detector
+IGN_CHECKS = ["RS rank improving", "Breadth improving", "Volume expansion", "HVE/HV1 cluster", "New-high cluster"]
+IGN_RULES = ["Median ΔRS 5D ≥ +5, or group rank up ≥ max(2, 10% of groups) in 1 week",
+             "% of liquid members above SMA20 up ≥ 20 pts vs 5 sessions ago and now ≥ 50%",
+             "≥ max(2, 30%) of liquid members with 20D/50D volume ≥ 1.2 or RVOL20 ≥ 2",
+             "≥ max(2, 20%) of liquid members with HVE or HV1 in the last 5 sessions",
+             "≥ max(2, 20%) of liquid members at a new 52-week closing high"]
+
+
+def ignition(df, gdf, members):
+    st = df.set_index("ticker")
+    rsd = df.attrs.get("rsd")
+    g = gdf.drop_duplicates(["kind", "name"]).set_index(["kind", "name"])
+    nk = gdf.kind.value_counts().to_dict()
+    out = []
+    for key, m in members.items():
+        if key[0] == "Sectors" or key not in g.index:
+            continue
+        liq = [t for t in m if t in st.index and (st.at[t, "avg_dollar_vol_M"] or 0) >= 5]
+        if len(liq) < 3:
+            continue
+        x, r, n = st.loc[liq], g.loc[key], len(liq)
+        med = float(x.RS.median())
+        med20 = float(rsd[liq].iloc[-21].median()) if rsd is not None and len(rsd) > 21 else float("nan")
+        d5 = float(x.dRS5.median()) if "dRS5" in x else float("nan")
+        rk, rk1 = r.get("rank"), r.get("rank_1W")
+        rch = (rk1 - rk) if rk == rk and rk1 == rk1 and rk is not None and rk1 is not None else float("nan")
+        a20 = float(x.above20.mean() * 100)
+        a20_5 = r.get("pct_a20_5d")
+        a50 = float(x.above50.mean() * 100)
+        nv = int((((x.avgv20 / x.avgv50) >= 1.2) | (x.rvol20 >= 2)).sum())
+        nh = int((x.hv1.fillna(False).astype(bool) | x.hve.fillna(False).astype(bool)).sum())
+        nn = int(x.new_52w_high.fillna(False).astype(bool).sum())
+        need = lambda p: max(2, int(math.ceil(p * n)))
+        ch = [bool((d5 == d5 and d5 >= 5) or (rch == rch and rch >= max(2, 0.1 * nk.get(key[0], 10)))),
+              bool(a20_5 is not None and a20_5 == a20_5 and a20 - a20_5 >= 20 and a20 >= 50),
+              nv >= need(0.3), nh >= need(0.2), nn >= need(0.2)]
+        k = sum(ch)
+        status = ("Ignition" if k >= 3 and not (med20 >= 70) else "Expanding" if k >= 3 else
+                  "Leading" if med >= 70 and a50 >= 60 else "Building" if k == 2 else
+                  "Weak" if med < 40 and d5 < 0 else "Quiet")
+        out.append({"kind": key[0], "name": key[1], "n": n, "med_rs": round(med), "med_rs20": None if med20 != med20 else round(med20),
+                    "d5": None if d5 != d5 else round(d5, 1), "rank": rk, "rank_chg": None if rch != rch else rch,
+                    "a20": round(a20), "a20_5": None if a20_5 is None or a20_5 != a20_5 else round(a20_5), "a50": round(a50),
+                    "n_vol": nv, "n_hv": nh, "n_nh": nn, "checks": "".join("1" if b else "0" for b in ch), "k": k,
+                    "status": status, "top": sorted(liq, key=lambda t: -st.at[t, "RS"])[:6]})
+    pri = {"Ignition": 0, "Expanding": 1, "Building": 2, "Leading": 3, "Quiet": 4, "Weak": 5}
+    out.sort(key=lambda r: (pri[r["status"]], -r["k"], -(r["d5"] or -99)))
+    return out
+
+
+# ------------------------------------------------------------------ one compact record per day
+def _scans_of(s):
+    f = list(s.get("pre") or [])
+    if s.get("ep_state") == "New":
+        f.append("EP")
+    for k, col in [("BO", "breakout_today"), ("NB", "near_breakout"), ("VCP", "vcp"), ("NH", "new_52w_high")]:
+        if bool(s.get(col)) and s.get(col) == s.get(col):
+            f.append(k)
+    if bool(s.get("hv1")) or bool(s.get("hve")):
+        f.append("HV")
+    return ",".join(f)
+
+
+def day_record(df, ign, top, qstate, regime, breadth, asof, source, c=None):
+    liq = df[(df.avg_dollar_vol_M >= 5)]
+    r2 = lambda v, d=2: None if v is None or v != v else round(float(v), d)
+    rows = [[s.ticker, r2(s.price), int(s.RS), r2(s.get("dRS1"), 0), r2(s.get("dRS5"), 0), r2(s.get("dRS20"), 0),
+             s.get("cf"), _scans_of(s), s.get("leader") or ""] for _, s in liq.iterrows()]
+    spy = float(c[BENCH].dropna().iloc[-1]) if c is not None and BENCH in c else None
+    return {"date": pd.Timestamp(asof).strftime("%Y-%m-%d"), "source": source, "version": 5, "regime": qstate,
+            "regimes": {r["etf"]: r["state"] for r in regime}, "breadth": breadth, "spy": spy,
+            "cols": ["ticker", "price", "RS", "dRS1", "dRS5", "dRS20", "cf", "scans", "leader"], "stocks": rows,
+            "groups": [[g["kind"][0], g["name"], g["med_rs"], g["k"], g["checks"], g["status"], g["rank"], g["n"]] for g in ign],
+            "top": top}
+
+
+def _arch_path(d):
+    return os.path.join(ARCH_DIR, d + ".json.gz")
+
+
+def save_record(rec, overwrite_reconstructed=True):
+    """Live records are never rewritten. A live record may replace a reconstructed one for the same day."""
+    os.makedirs(ARCH_DIR, exist_ok=True)
+    p = _arch_path(rec["date"])
+    if os.path.exists(p):
+        old = load_record(p)
+        if old and (old.get("source") == "live" or not overwrite_reconstructed):
+            return False
+    with gzip.open(p, "wt", encoding="utf-8") as f:
+        json.dump(clean(rec), f, separators=(",", ":"))
+    return True
+
+
+def load_record(p):
+    try:
+        with gzip.open(p, "rt", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception as e:
+        print("bad archive file", p, repr(e))
+        return None
+
+
+def load_archives():
+    if not os.path.isdir(ARCH_DIR):
+        return {}
+    out = {}
+    for fn in sorted(os.listdir(ARCH_DIR)):
+        if fn.endswith(".json.gz"):
+            r = load_record(os.path.join(ARCH_DIR, fn))
+            if r:
+                out[r["date"]] = r
+    return out
+
+
+# ------------------------------------------------------------------ point-in-time reconstruction
+def core_snapshot(u, o, h, l, c, v, themes):
+    """The scanner exactly as it runs each night, on prices that end at the last row of `c`.
+    Fundamentals and headlines are not used (they are not available point-in-time)."""
+    df, scores, series = compute_stocks(u, o, h, l, c, v)
+    df = _v4_post_gap(df, o, c, v)
+    for k in FUND_COLS:
+        df[k] = None
+    gdf = compute_groups(u, c, scores, themes, df)
+    gdf["top"] = gdf["top"].astype(object)
+    gdf = theme_median_rs(gdf, df, scores, themes)
+    members = group_members(u, df, themes)
+    gdf = group_breadth(gdf, df, members, c)
+    regime, breadth = market_regime(c, df)
+    qstate = next((r["state"] for r in regime if r["etf"] == "QQQ"), "N/A")
+    df = _v4_presets(df, gdf, members, regime)
+    return df, gdf, members, regime, breadth, qstate
+
+
+def backfill(u, o, h, l, c, v, themes, today_status):
+    """Reconstruct missing past days (newest first) using only prices up to each day.
+    Limits: today's index members are used for every past day (survivorship bias), prices are adjusted
+    for later splits/dividends, and news/fundamentals are not used (catalyst = price evidence only)."""
+    t0 = time.time()
+    os.makedirs(ARCH_DIR, exist_ok=True)
+    have = {fn[:10] for fn in os.listdir(ARCH_DIR) if fn.endswith(".json.gz")}
+    idx = c.index
+    last_done = len(idx) - 1 if today_status == "official" else len(idx) - 2
+    lo = max(300, last_done - BACKFILL_DAYS + 1)
+    todo = [k for k in range(last_done - 1, lo - 1, -1) if idx[k].strftime("%Y-%m-%d") not in have]
+    sig_first = None
+    try:
+        if os.path.exists(SIG_FILE):
+            sig = pd.read_csv(SIG_FILE, usecols=["date"])
+            sig_first, sig_days = sig.date.min(), set(sig.date)
+    except Exception:
+        pass
+    done = 0
+    import contextlib
+    for k in todo[:BACKFILL_PER_RUN]:
+        if time.time() - t0 > BACKFILL_BUDGET:
+            print("Backfill: time budget reached")
+            break
+        d = idx[k].strftime("%Y-%m-%d")
+        try:
+            sl = slice(None, k + 1)
+            with contextlib.redirect_stdout(io.StringIO()):
+                df, gdf, members, regime, breadth, qstate = core_snapshot(u, o.iloc[sl], h.iloc[sl], l.iloc[sl], c.iloc[sl], v.iloc[sl], themes)
+                df = confluence(df, gdf, members, live=False)
+                ign = ignition(df, gdf, members)
+            save_record(day_record(df, ign, top_candidates(df), qstate, regime, breadth, idx[k], "reconstructed", c.iloc[sl]))
+            # a missed nightly run leaves a hole in the signal study: fill it, flagged as reconstructed
+            if sig_first and d > sig_first and d not in sig_days:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    s2 = _v4_record_signals(df, idx[k], qstate, themes)
+                s2.loc[(s2.date == d), "source"] = "reconstructed"
+                s2.to_csv(SIG_FILE, index=False)
+                print("  signal gap filled for", d)
+            done += 1
+        except Exception as e:
+            print("Backfill failed for", d, repr(e))
+    left = len(todo) - done
+    print(f"Backfill: {done} day(s) reconstructed in {time.time() - t0:.0f}s, {left} still missing")
+    return {"done": done, "left": left, "target": BACKFILL_DAYS}
+
+
+# ------------------------------------------------------------------ what's new today
+def _rec_maps(rec):
+    cols = rec["cols"]
+    i = {k: cols.index(k) for k in cols}
+    rows = {r[0]: r for r in rec["stocks"]}
+    scans = {}
+    for t, r in rows.items():
+        for k in (r[i["scans"]] or "").split(","):
+            if k:
+                scans.setdefault(k, set()).add(t)
+    return rows, i, scans
+
+
+def whats_new(rec, prev):
+    if not prev:
+        return None
+    a, ia, sa = _rec_maps(rec)
+    b, ib, sb = _rec_maps(prev)
+    entered = {k: sorted(sa.get(k, set()) - sb.get(k, set()), key=lambda t: -a[t][ia["RS"]]) for k in SCAN_FLAGS}
+    left = {k: sorted(sb.get(k, set()) - sa.get(k, set())) for k in SCAN_FLAGS}
+    rs_up = []
+    for t, r in a.items():
+        if t in b and r[ia["RS"]] is not None and b[t][ib["RS"]] is not None:
+            d = r[ia["RS"]] - b[t][ib["RS"]]
+            if d >= 5 and r[ia["RS"]] >= 60:
+                rs_up.append([t, b[t][ib["RS"]], r[ia["RS"]], d])
+    rs_up.sort(key=lambda x: (-x[3], -x[2]))
+    ga = {(g[0], g[1]): g for g in rec["groups"]}
+    gb = {(g[0], g[1]): g for g in prev["groups"]}
+    themes = [{"kind": "Theme" if k[0] == "T" else "Industry", "name": k[1], "from": gb[k][5], "to": g[5],
+               "med_rs": g[2], "k": g[3]} for k, g in ga.items() if k in gb and gb[k][5] != g[5]]
+    pri = {"Ignition": 0, "Expanding": 1, "Building": 2, "Leading": 3, "Quiet": 4, "Weak": 5}
+    themes.sort(key=lambda x: (x["kind"] != "Theme", pri.get(x["to"], 9)))
+    return {"prev": prev["date"], "prev_source": prev.get("source"), "entered": entered, "left": left,
+            "rs_up": rs_up[:60], "top_in": [t for t in rec["top"] if t not in prev.get("top", [])],
+            "top_out": [t for t in prev.get("top", []) if t not in rec["top"]], "themes": themes}
+
+
+# ------------------------------------------------------------------ how early did the system find today's leaders?
+def discovery(arch, c, df, ign):
+    dates = sorted(arch)
+    if len(dates) < 2:
+        return None
+    cpos = {d.strftime("%Y-%m-%d"): i for i, d in enumerate(c.index)}
+    last = len(c.index) - 1
+
+    def ret(t, d):
+        i = cpos.get(d)
+        if i is None or t not in c:
+            return None
+        a, b = c[t].iloc[i], c[t].iloc[last]
+        return None if a != a or b != b or a <= 0 else round(float((b / a - 1) * 100), 1)
+
+    leaders = df[(df.avg_dollar_vol_M >= 5) & (df.RS >= 90) & df.leader.isin(["Established", "Emerging"])]
+    leaders = leaders.sort_values("RS", ascending=False).head(40)
+    first = {}
+    for d in dates:
+        r = arch[d]
+        i = {k: r["cols"].index(k) for k in r["cols"]}
+        for row in r["stocks"]:
+            t = row[0]
+            f = first.setdefault(t, {})
+            cf = row[i["cf"]] or ""
+            if "top" not in f and t in r.get("top", []):
+                f["top"] = d
+            if "cf7" not in f and cf.count("1") >= 7:
+                f["cf7"] = d
+            if "scan" not in f and any(k in (row[i["scans"]] or "").split(",") for k in "ABCDEFGH"):
+                f["scan"] = d
+            if "rs80" not in f and (row[i["RS"]] or 0) >= 80:
+                f["rs80"] = d
+    stocks = []
+    for _, s in leaders.iterrows():
+        f = first.get(s.ticker, {})
+        e = min([f[k] for k in ("top", "cf7", "scan") if k in f], default=None)
+        stocks.append({"ticker": s.ticker, "RS": int(s.RS), "leader": s.leader, "first_flag": e,
+                       "first_top": f.get("top"), "first_cf7": f.get("cf7"), "first_scan": f.get("scan"),
+                       "first_rs80": f.get("rs80"), "ret_since_flag": ret(s.ticker, e) if e else None,
+                       "ret_since_rs80": ret(s.ticker, f["rs80"]) if f.get("rs80") else None})
+    gfirst = {}
+    for d in dates:
+        for g in arch[d]["groups"]:
+            key = (g[0], g[1])
+            if key not in gfirst and g[5] in ("Ignition", "Building"):
+                gfirst[key] = (d, g[5])
+    groups = []
+    for g in ign:
+        if g["status"] not in ("Leading", "Expanding", "Ignition"):
+            continue
+        key = (g["kind"][0], g["name"])
+        d = gfirst.get(key)
+        rr = [ret(t, d[0]) for t in g["top"]] if d else []
+        rr = [x for x in rr if x is not None]
+        groups.append({"kind": g["kind"], "name": g["name"], "status": g["status"], "med_rs": g["med_rs"],
+                       "first": d[0] if d else None, "first_status": d[1] if d else None,
+                       "ret_top": round(float(np.median(rr)), 1) if rr else None})
+    groups.sort(key=lambda x: (x["kind"] != "Themes", x["first"] or "9999"))
+    track = []
+    for d in dates:
+        i = cpos.get(d)
+        tops = arch[d].get("top", [])
+        if i is None or not tops:
+            continue
+        row = {"date": d, "source": arch[d].get("source"), "n": len(tops), "top": tops}
+        for k in (5, 20):
+            if i + k <= last:
+                rs = [(c[t].iloc[i + k] / c[t].iloc[i] - 1) * 100 for t in tops if t in c and c[t].iloc[i] == c[t].iloc[i]]
+                rs = [x for x in rs if x == x]
+                row[f"avg{k}"] = round(float(np.mean(rs)), 2) if rs else None
+                row[f"win{k}"] = round(float(np.mean([x > 0 for x in rs]) * 100)) if rs else None
+                row[f"spy{k}"] = round(float((c[BENCH].iloc[i + k] / c[BENCH].iloc[i] - 1) * 100), 2)
+        track.append(row)
+    summ = {}
+    for k in (5, 20):
+        xs = [r for r in track if r.get(f"avg{k}") is not None]
+        if xs:
+            summ[f"n{k}"] = len(xs)
+            summ[f"avg{k}"] = round(float(np.mean([r[f"avg{k}"] for r in xs])), 2)
+            summ[f"spy{k}"] = round(float(np.mean([r[f"spy{k}"] for r in xs])), 2)
+            summ[f"beat{k}"] = round(float(np.mean([r[f"avg{k}"] > r[f"spy{k}"] for r in xs]) * 100))
+    return {"stocks": stocks, "groups": groups, "track": track[::-1], "summary": summ,
+            "first": dates[0], "last": dates[-1], "n_days": len(dates),
+            "n_live": sum(1 for d in dates if arch[d].get("source") == "live")}
