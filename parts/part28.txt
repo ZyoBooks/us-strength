@@ -129,9 +129,3 @@ RENDER.edge=()=>{const b=$('#edge-body');
   const R=RENDER.act;RENDER.act=()=>{R();const n=D.stocks.filter(s=>LIQ(s)&&s._e&&s._e.complete&&s._e.score>=80&&s.e_perm==='OK').length;
     $('#act-body').insertAdjacentHTML('beforeend',`<div class="banner GREEN" style="margin:10px 0 0" onclick="openPg('edge')">Edge Score: ${n} complete A/A+ with permission OK · tap for scorecards (research hypothesis v${D6.v})</div>`)}})();
 """
-
-
-# ================================================================== run
-if __name__ == "__main__":
-    main()
-    write_app_files()
