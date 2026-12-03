@@ -1,0 +1,536 @@
+# ================================================================== v19: Market Recovery Radar
+# Finds stocks and themes that recover faster and better than the market after a correction.
+# Price-based metrics are computed from data known on the scan date only (no look-ahead):
+#   * correction windows are detected on QQQ closes up to the last bar; the user can also pick any window in the app
+#   * Recovery % = (Current - Correction Low) / (Pre-Correction Peak - Correction Low) x 100, per stock, same window
+#   * Red-day relative strength, moving-average reclaims, recovery demand and post-recovery tight bases
+# Live official closes add recovery signals (codes R1-R5) to the existing Follow-through Tracker (signals.csv) and
+# store every liquid stock's recovery metrics in research/recovery/DATE.csv.gz.
+RC_BENCH = ["QQQ", "SPY", "SMH", "IWM"]
+RC_MIN_DD = 5.0          # % drawdown of QQQ (closes) that counts as a market correction
+RC_STOCK_DD = 3.0        # a stock must fall at least this % in the window to get a Recovery %
+RC_DAYS = 260            # sessions of closes shipped to the browser for custom windows
+RC_DIR = os.path.join("research", "recovery")
+RC_MAS = [("EMA10", "e", 10), ("EMA20", "e", 20), ("SMA50", "s", 50), ("EMA200", "e", 200), ("SMA200", "s", 200)]
+RC = {"ok": False}
+SCAN_NAMES.update({"R1": "Recovery: Strongest", "R2": "Recovery: Fastest", "R3": "Red-Day Leader",
+                   "R4": "Fresh SMA50 Reclaim", "R5": "Post-Recovery Tight Base"})
+
+
+def _rc_episodes(s, min_dd=RC_MIN_DD, look=RC_DAYS):
+    """Corrections on closes: a peak is a running closing high; the low is the lowest close before the close
+    regains that peak (or the last bar if it has not). Only drawdowns of at least min_dd %. Newest first."""
+    s = s.dropna().iloc[-look:]
+    x = s.values
+    eps, pk, tr = [], 0, None
+    for i in range(1, len(x)):
+        if x[i] >= x[pk]:
+            if tr is not None and (x[tr] / x[pk] - 1) * 100 <= -min_dd:
+                eps.append((pk, tr, i))
+            pk, tr = i, None
+        elif tr is None or x[i] < x[tr]:
+            tr = i
+    if tr is not None and (x[tr] / x[pk] - 1) * 100 <= -min_dd:
+        eps.append((pk, tr, None))
+    d = lambda i: s.index[i].strftime("%Y-%m-%d")
+    return [{"s": d(p), "e": d(t), "dd": round(float((x[t] / x[p] - 1) * 100), 1), "back": d(r) if r is not None else None}
+            for p, t, r in eps[::-1][:6]]
+
+
+def _rc_recovery(A, s_i, e_i):
+    """A: closes (sessions x stocks, numpy). Window rows s_i..e_i inclusive. Per stock:
+    low = lowest close in the window; peak = highest close in the window up to the low; current = last close.
+    Returns dict of arrays (NaN = not available)."""
+    N, M = A.shape
+    out = {k: np.full(M, np.nan) for k in ("peak", "low", "pi", "li", "cur", "dd", "bounce", "rec", "d50", "d100", "dsl")}
+    for j in range(M):
+        w = A[s_i:e_i + 1, j]
+        if np.isnan(w).sum() > 0.4 * len(w) or np.isnan(A[-1, j]):
+            continue
+        li = s_i + int(np.nanargmin(w))
+        seg = A[s_i:li + 1, j]
+        pi = s_i + int(np.nanargmax(seg))
+        pk, lo, cur = A[pi, j], A[li, j], A[-1, j]
+        out["peak"][j], out["low"][j], out["pi"][j], out["li"][j], out["cur"][j] = pk, lo, pi, li, cur
+        out["dd"][j] = (lo / pk - 1) * 100
+        out["bounce"][j] = (cur / lo - 1) * 100
+        out["dsl"][j] = N - 1 - li
+        if (lo / pk - 1) * 100 <= -RC_STOCK_DD:
+            out["rec"][j] = (cur - lo) / (pk - lo) * 100
+            aft = A[li + 1:, j]
+            k50 = np.where(aft >= lo + 0.5 * (pk - lo))[0]
+            k100 = np.where(aft >= pk)[0]
+            out["d50"][j] = k50[0] + 1 if len(k50) else np.nan
+            out["d100"][j] = k100[0] + 1 if len(k100) else np.nan
+    return out
+
+
+def _rc_redday(C, b):
+    """Behaviour on sessions when benchmark b closed down, over the last 5/10/20 sessions.
+    Per stock and window: [n down days, avg excess return %, % of down days the stock closed up,
+    downside capture %, gain retention %, median sessions to regain the pre-down-day close, % of those regained]."""
+    R = C.pct_change().values
+    rb = C[b].pct_change().values
+    A = C.values
+    N, M = A.shape
+    res = {}
+    for W in (5, 10, 20):
+        rows = np.arange(N - W, N)
+        dn = rows[rb[rows] < 0]
+        n = len(dn)
+        out = np.full((M, 7), np.nan)
+        out[:, 0] = n
+        hiW = np.nanmax(A[N - W:], axis=0)
+        out[:, 4] = A[-1] / hiW * 100
+        if n:
+            Rs = R[dn]
+            Rb = rb[dn][:, None]
+            ok = ~np.isnan(Rs)
+            cnt = ok.sum(0)
+            with np.errstate(invalid="ignore", divide="ignore"):
+                out[:, 1] = np.where(cnt > 0, np.nansum(np.where(ok, Rs - Rb, 0), 0) / cnt * 100, np.nan)
+                out[:, 2] = np.where(cnt > 0, (np.where(ok, Rs > 0, False)).sum(0) / cnt * 100, np.nan)
+                mb = np.array([np.mean(rb[dn][ok[:, j]]) if ok[:, j].any() else np.nan for j in range(M)])
+                out[:, 3] = np.where(cnt > 0, np.nanmean(np.where(ok, Rs, np.nan), 0) / mb * 100, np.nan)
+            for j in range(M):
+                sp, got = [], 0
+                for d in dn:
+                    pre = A[d - 1, j]
+                    if pre != pre:
+                        continue
+                    k = np.where(A[d:, j] >= pre)[0]
+                    if len(k):
+                        sp.append(k[0])
+                        got += 1
+                    else:
+                        sp.append(None)
+                if sp:
+                    done = [x for x in sp if x is not None]
+                    out[j, 5] = float(np.median(done)) if done else np.nan
+                    out[j, 6] = got / len(sp) * 100
+            out[cnt == 0, 1:4] = np.nan
+        res[W] = out
+    return res
+
+
+def _rc_reclaim(C, V):
+    """Last close crossing from below to above each moving average within 20 sessions, if the stock is still above.
+    Per MA: [sessions ago, sessions held above (incl. reclaim day), volume on reclaim day / prior 50-day avg,
+    consecutive sessions below before the reclaim]."""
+    A, Vv = C.values, V.values
+    N, M = A.shape
+    res = {}
+    for name, kind, n in RC_MAS:
+        ma = (C.ewm(span=n, adjust=False).mean() if kind == "e" else C.rolling(n).mean()).values
+        ab = A > ma
+        valid = ~np.isnan(ma) & ~np.isnan(A)
+        out = [None] * M
+        for j in range(M):
+            if not (valid[-1, j] and ab[-1, j]):
+                continue
+            k = N - 1
+            while k > N - 21 and valid[k - 1, j] and ab[k - 1, j]:
+                k -= 1
+            if k <= N - 21 or not valid[k - 1, j]:
+                continue
+            b = 0
+            q = k - 1
+            while q >= 0 and valid[q, j] and not ab[q, j]:
+                b += 1
+                q -= 1
+            av = np.nanmean(Vv[max(0, k - 50):k, j])
+            vx = Vv[k, j] / av if av and av == av and av > 0 else None
+            out[j] = [int(N - 1 - k), int(N - k), None if vx is None or vx != vx else round(float(vx), 2), int(b)]
+        res[name] = out
+    return res
+
+
+def _rc_demand(C, H, L, V, rec):
+    """Volume and price behaviour since each stock's correction low (default window).
+    [volume expansion = avg volume since low / avg volume of the 50 sessions before the peak,
+     accumulation days (up close, volume > prior 50-day avg), distribution days (down close, same volume rule),
+     HV1 since low (a session with the highest volume of the prior 252), best range expansion on an up day
+     (range / prior 20-day avg range), % of up days closing in the top 30% of the range]."""
+    A, Hh, Ll, Vv = C.values, H.values, L.values, V.values
+    N, M = A.shape
+    v50 = V.rolling(50).mean().shift(1).values
+    v252 = V.rolling(252, min_periods=120).max().shift(1).values
+    rng = (H - L).values
+    r20 = (H - L).rolling(20).mean().shift(1).values
+    out = [None] * M
+    for j in range(M):
+        li, pi = rec["li"][j], rec["pi"][j]
+        if li != li or N - 1 - li < 3:
+            continue
+        li, pi = int(li), int(pi)
+        sl = slice(li + 1, N)
+        base = np.nanmean(Vv[max(0, pi - 50):pi, j]) if pi > 0 else np.nan
+        vx = np.nanmean(Vv[sl, j]) / base if base == base and base > 0 else np.nan
+        up = A[sl, j] > A[li:N - 1, j]
+        dn = A[sl, j] < A[li:N - 1, j]
+        big = Vv[sl, j] > v50[sl, j]
+        hv = bool(np.nanmax(np.where(np.isnan(v252[sl, j]), -1, Vv[sl, j] - v252[sl, j])) >= 0)
+        rx = rng[sl, j] / r20[sl, j]
+        rxu = np.where(up, rx, np.nan)
+        clv = (A[sl, j] - Ll[sl, j]) / np.where(rng[sl, j] > 0, rng[sl, j], np.nan)
+        nup = int(up.sum())
+        sc = (np.where(up, clv >= 0.7, False).sum() / nup * 100) if nup else np.nan
+        f = lambda x, d=2: None if x is None or x != x else round(float(x), d)
+        out[j] = [f(vx), int((up & big).sum()), int((dn & big).sum()), hv, f(np.nanmax(rxu) if np.isfinite(rxu).any() else np.nan),
+                  f(sc, 0)]
+    return out
+
+
+def _rc_tight(C, H, L, V):
+    """Post-recovery base checks on the last 10 sessions: [higher low (5-session low above the prior 5),
+    volume dry-up (5-session avg < 80% of 50-session avg), price contraction (5-session range < 85% of the prior 5),
+    near EMA10/EMA20 (close within 1 ADR20 of either)]."""
+    A, Hh, Ll, Vv = C.values, H.values, L.values, V.values
+    e10 = C.ewm(span=10, adjust=False).mean().values[-1]
+    e20 = C.ewm(span=20, adjust=False).mean().values[-1]
+    adr = ((H / L - 1) * 100).iloc[-20:].mean().values
+    with np.errstate(invalid="ignore", divide="ignore"):
+        hl = np.nanmin(Ll[-5:], 0) > np.nanmin(Ll[-10:-5], 0)
+        dry = np.nanmean(Vv[-5:], 0) < 0.8 * np.nanmean(Vv[-50:], 0)
+        r1 = np.nanmax(Hh[-5:], 0) - np.nanmin(Ll[-5:], 0)
+        r0 = np.nanmax(Hh[-10:-5], 0) - np.nanmin(Ll[-10:-5], 0)
+        con = r1 < 0.85 * r0
+        near = (np.abs(A[-1] / e10 - 1) * 100 <= adr) | (np.abs(A[-1] / e20 - 1) * 100 <= adr)
+    return np.vstack([hl, dry, con, near]).T.astype(int)
+
+
+def rc_compute(u, o, h, l, c, v):
+    """All Recovery Radar metrics for the default (latest QQQ) correction window. Stored in RC."""
+    import time as _t
+    t0 = _t.time()
+    RC.clear()
+    RC["ok"] = False
+    bench = [b for b in RC_BENCH if b in c.columns]
+    if "QQQ" not in bench:
+        print("v19 recovery: QQQ missing, skipped")
+        return RC
+    stocks = [t for t in dict.fromkeys(list(u.ticker)) if t in c.columns and t not in bench]
+    cols = stocks + bench
+    C = c[cols].astype(float)
+    V = v.reindex(columns=cols).astype(float)
+    H = h.reindex(columns=cols).astype(float)
+    L = l.reindex(columns=cols).astype(float)
+    eps = _rc_episodes(C["QQQ"])
+    N = len(C)
+    pos = {d.strftime("%Y-%m-%d"): i for i, d in enumerate(C.index)}
+    if eps:
+        s_i, e_i = pos[eps[0]["s"]], pos[eps[0]["e"]]
+    else:
+        s_i, e_i = N - 63, N - 1
+    rec = _rc_recovery(C.values, s_i, e_i)
+    liq = ((C * V).iloc[-20:].mean() / 1e6 >= 5) & (C.iloc[-1] >= 5)
+    ind = u.set_index("ticker")["industry"] if "industry" in u else pd.Series(dtype=object)
+    ind = ind[~ind.index.duplicated()]
+    rd = {b: _rc_redday(C, b) for b in ("QQQ", "SPY") if b in C}
+    rcl = _rc_reclaim(C, V)
+    dem = _rc_demand(C, H, L, V, rec)
+    tb = _rc_tight(C, H, L, V)
+    RC.update({"ok": True, "cols": cols, "bench": bench, "eps": eps, "s_i": s_i, "e_i": e_i, "rec": rec, "liq": liq.values,
+               "ind": [ind.get(t) if isinstance(ind.get(t), str) else None for t in cols], "rd": rd, "rcl": rcl,
+               "dem": dem, "tb": tb, "dates": [d.strftime("%Y-%m-%d") for d in C.index], "C": C, "asof": C.index[-1]})
+    # industry benchmark: median Recovery % of liquid stocks in the same GICS sub-industry (>= 3 with data)
+    r = pd.Series(rec["rec"], index=cols)
+    g = pd.DataFrame({"r": r, "i": RC["ind"], "q": liq.values})
+    g = g[g.q & g.r.notna() & g.i.notna()]
+    cnt = g.groupby("i").r.count()
+    RC["ind_med"] = g.groupby("i").r.median()[cnt >= 3].to_dict()
+    print(f"v19 recovery: window {eps[0]['s'] if eps else '?'} -> {eps[0]['e'] if eps else '?'} "
+          f"({len(eps)} QQQ corrections >= {RC_MIN_DD}%), {int(np.isfinite(rec['rec']).sum())} stocks ({_t.time() - t0:.0f}s)")
+    return RC
+
+
+def _rc_codes():
+    """Signal codes per liquid ticker for the Follow-through Tracker (fixed rules, see the app's formula notes)."""
+    if not RC.get("ok"):
+        return {}
+    cols, rec = RC["cols"], RC["rec"]
+    q = cols.index("QQQ")
+    qrec, qd50 = rec["rec"][q], rec["d50"][q]
+    rdq = RC["rd"].get("QQQ", {}).get(10)
+    out = {}
+    for j, t in enumerate(cols):
+        if t in RC["bench"] or not RC["liq"][j]:
+            continue
+        k = []
+        r = rec["rec"][j]
+        if r == r and r >= 75 and qrec == qrec and r - qrec >= 15:
+            k.append("R1")
+        if r == r and r >= 50 and rec["d50"][j] == rec["d50"][j] and (qd50 != qd50 or rec["d50"][j] <= qd50 - 3):
+            k.append("R2")
+        if rdq is not None and rdq[j, 0] >= 3 and rdq[j, 2] >= 60 and rdq[j, 1] >= 1.0:
+            k.append("R3")
+        m = RC["rcl"]["SMA50"][j]
+        if m and m[0] <= 2 and (m[2] or 0) >= 1.2:
+            k.append("R4")
+        if r == r and r >= 50 and RC["tb"][j].sum() >= 3 and RC["C"].iloc[-1, j] > RC["C"].iloc[-50:, j].mean():
+            k.append("R5")
+        if k:
+            out[t] = k
+    return out
+
+
+_v19_record_signals = record_signals
+
+
+def record_signals(df, asof, regime_state, themes):
+    """Adds Recovery Radar codes (R1-R5) to the existing Follow-through Tracker without changing the app's scans."""
+    try:
+        codes = _rc_codes()
+        if codes:
+            df = df.copy()
+            df["pre"] = [list(p or []) + codes.get(t, []) for p, t in zip(df["pre"], df["ticker"])]
+    except Exception as e:
+        print("v19 recovery codes skipped:", repr(e))
+    return _v19_record_signals(df, asof, regime_state, themes)
+
+
+def _rc_num(x, d=2):
+    return None if x is None or x != x else round(float(x), d)
+
+
+def rc_write(df, demo):
+    """scanner_output/rc/rc.json (metrics) + rc/cl.json (closes for custom windows); research snapshot on official closes."""
+    cols, rec, n = RC["cols"], RC["rec"], len(RC["cols"])
+    st = df.set_index("ticker")
+    keep = [j for j, t in enumerate(cols) if RC["liq"][j] or t in RC["bench"] or t in set(TAX_TICKERS)]
+    inds = sorted({RC["ind"][j] for j in keep if RC["ind"][j]})
+    ii = {x: i for i, x in enumerate(inds)}
+    tk = {}
+    for j in keep:
+        t = cols[j]
+        s = st.loc[t] if t in st.index else None
+        g = lambda k: (s[k] if s is not None and k in s.index and s[k] == s[k] else None)
+        rd = {b: [[_rc_num(x, 2) for x in RC["rd"][b][W][j]] for W in (5, 10, 20)] for b in RC["rd"]}
+        ep = g("ep_ago")
+        tk[t] = {"i": ii.get(RC["ind"][j]), "q": int(bool(RC["liq"][j])), "rd": rd,
+                 "m": [RC["rcl"][nm][j] for nm, _, _ in RC_MAS], "dm": RC["dem"][j], "tb": [int(x) for x in RC["tb"][j]],
+                 "cat": str(g("cat")) if g("cat") else None, "ep": int(ep) if ep is not None else None}
+    J = {"asof": RC["dates"][-1], "eps": RC["eps"], "win": {"s": RC["dates"][RC["s_i"]], "e": RC["dates"][RC["e_i"]]},
+         "min_dd": RC_MIN_DD, "stock_dd": RC_STOCK_DD, "inds": inds, "mas": [x[0] for x in RC_MAS], "tk": tk}
+    os.makedirs(os.path.join(OUT_DIR, "rc"), exist_ok=True)
+    with open(os.path.join(OUT_DIR, "rc", "rc.json"), "w") as f:
+        json.dump(clean(J), f, separators=(",", ":"))
+    C = RC["C"].iloc[-RC_DAYS:]
+    sel = [cols[j] for j in keep]
+    CL = {"d": [d.strftime("%Y-%m-%d") for d in C.index], "t": sel,
+          "c": [[None if x != x else float(f"{x:.5g}") for x in C[t].values] for t in sel]}
+    with open(os.path.join(OUT_DIR, "rc", "cl.json"), "w") as f:
+        json.dump(CL, f, separators=(",", ":"))
+    if demo:
+        return len(tk)
+    try:
+        if bar_status(RC["asof"]) != "official":
+            print("v19 recovery: session not final, research snapshot not stored")
+            return len(tk)
+        q = cols.index("QQQ")
+        rows = []
+        for j in keep:
+            t = cols[j]
+            if t in RC["bench"] or not RC["liq"][j]:
+                continue
+            r = {"ticker": t, "win_s": J["win"]["s"], "win_e": J["win"]["e"]}
+            for k in ("peak", "low", "cur", "dd", "bounce", "rec", "d50", "d100", "dsl"):
+                r[k] = _rc_num(rec[k][j], 3)
+            for b in RC["bench"]:
+                bj = cols.index(b)
+                r["rel_" + b] = _rc_num(rec["rec"][j] - rec["rec"][bj], 2)
+            im = RC["ind_med"].get(RC["ind"][j])
+            r["rel_ind"] = _rc_num(rec["rec"][j] - im, 2) if im is not None else None
+            for W in (5, 10, 20):
+                for k, nm in enumerate(["n", "ex", "pos", "dcap", "ret", "spd", "rgn"]):
+                    r[f"rdq{W}_{nm}"] = _rc_num(RC["rd"]["QQQ"][W][j][k], 2)
+            for (nm, _, _), m in zip(RC_MAS, [RC["rcl"][x[0]][j] for x in RC_MAS]):
+                r["rc_" + nm] = m[0] if m else None
+            d = RC["dem"][j] or [None] * 6
+            for k, nm in enumerate(["volx", "acc", "dist", "hv", "rx", "sc"]):
+                r[nm] = d[k]
+            r["tight_checks"] = int(RC["tb"][j].sum())
+            rows.append(r)
+        os.makedirs(RC_DIR, exist_ok=True)
+        pd.DataFrame(rows).to_csv(os.path.join(RC_DIR, J["asof"] + ".csv.gz"), index=False, compression="gzip")
+    except Exception as e:
+        print("v19 recovery snapshot not saved:", repr(e))
+    return len(tk)
+
+
+_v19_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    try:
+        rc_compute(u, o, h, l, c, v)
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        RC.clear()
+        RC["ok"] = False
+        print("v19 recovery compute failed:", repr(e))
+    df, gdf, path = _v19_build(u, o, h, l, c, v, themes, demo)
+    try:
+        if not RC.get("ok"):
+            return df, gdf, path
+        n = rc_write(df, demo)
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "function page(" in html and "#pg-more" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + V19_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+            print(f"v19 Recovery Radar: {n} tickers written")
+        else:
+            print("v19 Recovery Radar skipped: page system not present")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("v19 Recovery Radar failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+V19_JS = r"""
+/* ================= v19: Market Recovery Radar =================
+Data: rc/rc.json (red-day, MA reclaim, demand and base checks from the last close) + rc/cl.json (260 daily closes,
+liquid stocks, taxonomy members and QQQ/SPY/SMH/IWM). Recovery % is recomputed here for any window you pick, with the
+same window for every stock and benchmark. Price-based screening only: a high recovery is NOT a buy signal. */
+var RCV={j:null,cl:null,ld:null,w:LS.get('rc_w',null),tab:LS.get('rc_tab','str'),rb:'QQQ',rw:1,ma:2,lv:'sub',set:'cur',cmp:'',R:null};
+const RCB=['QQQ','SPY','SMH','IWM'];
+const rcF=(v,d=1)=>v==null||!isFinite(v)?'<span class="mut">N/A</span>':(+v).toFixed(d);
+const rcP=(v,d=1)=>v==null||!isFinite(v)?'<span class="mut">N/A</span>':`<span class="${v>0?'up':v<0?'dn':''}">${v>0?'+':''}${(+v).toFixed(d)}%</span>`;
+async function rcLoad(){if(RCV.j&&RCV.cl)return true;if(!RCV.ld)RCV.ld=Promise.all(['rc/rc.json','rc/cl.json'].map(u=>fetch(u,{cache:'no-cache'}).then(r=>r.ok?r.json():null).catch(()=>null)))
+  .then(([a,b])=>{RCV.j=a;RCV.cl=b;if(b){b.ix={};b.t.forEach((t,i)=>b.ix[t]=i)}return !!(a&&b)});return RCV.ld}
+function rcCalc(c,si,ei){const N=c.length;let li=-1,lo=Infinity,nn=0;for(let i=si;i<=ei;i++){const x=c[i];if(x==null){nn++;continue}if(x<lo){lo=x;li=i}}
+  if(li<0||nn>0.4*(ei-si+1)||c[N-1]==null)return null;let pk=-Infinity,pi=-1;for(let i=si;i<=li;i++){const x=c[i];if(x!=null&&x>pk){pk=x;pi=i}}
+  const cur=c[N-1],o={peak:pk,low:lo,pi,li,cur,dd:(lo/pk-1)*100,bounce:(cur/lo-1)*100,dsl:N-1-li,rec:null,d50:null,d100:null};
+  if((lo/pk-1)*100<=-(RCV.j.stock_dd||3)){o.rec=(cur-lo)/(pk-lo)*100;for(let i=li+1;i<N;i++){const x=c[i];if(x==null)continue;if(o.d50==null&&x>=lo+0.5*(pk-lo))o.d50=i-li;if(x>=pk){o.d100=i-li;break}}}
+  return o}
+function rcWin(){const J=RCV.j,d=RCV.cl.d,w=RCV.w&&RCV.w.s&&RCV.w.e?RCV.w:J.win;let si=d.findIndex(x=>x>=w.s),ei=-1;for(let i=d.length-1;i>=0;i--)if(d[i]<=w.e){ei=i;break}
+  if(si<0||ei<0||ei-si<4){si=d.indexOf(J.win.s);ei=d.indexOf(J.win.e);return {si,ei,s:J.win.s,e:J.win.e,def:true,bad:true}}
+  return {si,ei,s:d[si],e:d[ei],def:w===J.win||(w.s===J.win.s&&w.e===J.win.e)}}
+function rcPerm(s){if(s&&s.e_perm)return s.e_perm;const q=(D.regime||[]).find(r=>r.etf==='QQQ');if(s&&s.d_sma50!=null&&s.d_sma50<0)return 'NO NEW LONG';return q&&q.state!=='GREEN'?'WATCHLIST ONLY':'OK'}
+function rcCompute(){const J=RCV.j,CL=RCV.cl,W=rcWin();const key=W.si+'|'+W.ei;if(RCV.R&&RCV.R.key===key)return RCV.R;
+  const res={},B={};for(const t of CL.t){const o=rcCalc(CL.c[CL.ix[t]],W.si,W.ei);if(!o)continue;if(RCB.includes(t))B[t]=o;else res[t]=o}
+  const ind={};for(const [t,o] of Object.entries(res)){const x=J.tk[t];if(!x||!x.q||x.i==null||o.rec==null)continue;(ind[x.i]=ind[x.i]||[]).push(o.rec)}
+  const im={};for(const [k,a] of Object.entries(ind))if(a.length>=3)im[k]=thMed(a);
+  const SM={};for(const s of D.stocks)SM[s.ticker]=s;const rows=[];
+  for(const [t,o] of Object.entries(res)){const x=J.tk[t];if(!x)continue;const s=SM[t]||{};
+    const r=Object.assign({ticker:t,name:s.name||t,industry:s.industry||(x.i!=null?J.inds[x.i]:''),sector:s.sector,price:s.price??o.cur,RS:s.RS,s,x,q:x.q,perm:rcPerm(s)},o);
+    for(const b of RCB)r['v'+b]=o.rec!=null&&B[b]&&B[b].rec!=null?o.rec-B[b].rec:null;
+    r.vInd=o.rec!=null&&x.i!=null&&im[x.i]!=null?o.rec-im[x.i]:null;rows.push(r)}
+  RCV.R={key,W,B,rows,im,byT:Object.fromEntries(rows.map(r=>[r.ticker,r]))};return RCV.R}
+function rcPat(s){return s.vcp?'VCP':s.triangle?'Triangle':(s.bull_flag||s.htf)?'Tight Flag':s.tight_shelf?'Tight Shelf':'Tight base'}
+const rcPermC=p=>`<span class="prm ${typeof pCls==='function'?pCls(p):''}" style="font-size:10px">${p}</span>`;
+function rcCols(extra){const c=[cTk,{l:'Rule',f:'perm',h:r=>rcPermC(r.perm)},{l:'Rec %',f:'rec',h:r=>`<b>${rcF(r.rec,0)}</b>`},{l:'Bounce',f:'bounce',h:r=>rcP(r.bounce)},{l:'DD',f:'dd',h:r=>rcP(r.dd)},
+  {l:'Peak',f:'peak',h:r=>rcF(r.peak,2)},{l:'Low',f:'low',h:r=>rcF(r.low,2)},{l:'Price',f:'price',h:r=>rcF(r.price,2)},{l:'Days since low',f:'dsl'},{l:'Days→50%',f:r=>r.d50??null,h:r=>r.d50??'<span class="mut">–</span>'},{l:'Days→100%',f:r=>r.d100??null,h:r=>r.d100??'<span class="mut">–</span>'}];
+  const rel=RCB.map(b=>({l:'vs '+b,f:'v'+b,h:r=>rcP(r['v'+b],0).replace(/%/,' pt')})).concat([{l:'vs Industry',f:'vInd',h:r=>rcP(r.vInd,0).replace(/%/,' pt')}]);
+  return c.concat(extra||[],rel,[cRS])}
+function rcTV(key){const T=TBL[key];if(!T)return;const tk=T.view.map(r=>r.ticker).filter(Boolean);dl((T.name||key)+'_tradingview.txt',tk.join(','));toast(tk.length+' tickers · TradingView → Watchlist → Import list')}
+
+/* ---------- theme recovery ranking (curated or GICS nodes from th/tax.json) ---------- */
+function rcThemes(R,J,set,lv){const by=R.byT,out=[];
+  for(const n of J.nodes.filter(n=>n.set===set&&n.lv===lv)){const mem=n.m.map(t=>by[t]).filter(r=>r&&r.q&&r.rec!=null);const k=mem.length;
+    const row={n,k,nm:n.m.length};if(k>=3){const rec=mem.map(r=>r.rec),med=thMed(rec),avg=thAvg(rec);
+      row.rec=med;row.rel=thMed(mem.filter(r=>r.vQQQ!=null).map(r=>r.vQQQ));row.conc=avg-med>15;
+      row.a50=mem.filter(r=>r.s.above50).length/k;row.rc50=mem.filter(r=>r.x.m[2]&&r.x.m[2][0]<=9).length/k;
+      const rd=mem.map(r=>(r.x.rd.QQQ||[])[1]).filter(z=>z&&z[0]>=3).map(z=>z[1]);row.rd=rd.length?thMed(rd):null;
+      row.part=mem.filter(r=>r.rec>=50).length/k;row.hv=mem.filter(r=>(r.x.dm&&r.x.dm[3])||r.s.hve||r.s.hv1).length;
+      row.cat=mem.filter(r=>r.x.cat||(r.x.ep!=null&&r.x.ep<=10)).length}out.push(row)}
+  const el2=out.filter(r=>r.k>=3);const pr=f=>{const v=el2.map(f).filter(x=>x!=null).sort((a,b)=>a-b);return x=>x==null||v.length<2?50:100*v.filter(y=>y<x).length/(v.length-1)};
+  const p1=pr(r=>r.rec),p2=pr(r=>r.rel),p3=pr(r=>r.rd);
+  for(const r of el2)r.sc=Math.round(.2*p1(r.rec)+.1*p2(r.rel)+.15*100*r.a50+.1*100*r.rc50+.15*p3(r.rd)+.2*100*r.part+.05*100*Math.min(1,r.hv/r.k)+.05*100*Math.min(1,r.cat/r.k));
+  return out.sort((a,b)=>(b.sc??-1)-(a.sc??-1))}
+
+/* ---------- page ---------- */
+RENDER.rcv=async()=>{const b=$('#rcv-body');b.innerHTML='<p class="mut">Loading recovery data (≈2 MB, first time only)…</p>';const ok=await rcLoad();
+  if(!ok){b.innerHTML='<p class="dn">Data unavailable (rc/rc.json or rc/cl.json could not be loaded).</p>';return}
+  const J=RCV.j,CL=RCV.cl,R=rcCompute(),W=R.W,q=(D.regime||[]).find(r=>r.etf==='QQQ');
+  const tabs=[['str','Strongest Recovery'],['fast','Fastest Recovery'],['red','Red Day Leaders'],['ma','Fresh MA Reclaim'],['vol','Recovery + Strong Volume'],['cat','Recovery + Fresh Catalyst'],['tb','Post-Recovery Tight Base'],['th','Emerging Recovery Themes']];
+  b.innerHTML=`<div class="tr-m">Close ${thE(J.asof)} · liquid stocks ($vol 20D ≥ $5M, price ≥ $5) · regular-session closes only</div>
+   <div class="banner ${q?q.state:''}" style="margin:8px 0;cursor:default">QQQ regime: <b>${q?q.state:'N/A'}</b> · existing rules still apply: QQQ not GREEN → new longs WATCHLIST ONLY · price below SMA50 → NO NEW LONG. Recovery rankings are research screens, not buy signals.</div>
+   <h3 style="font-size:14px;margin:10px 0 4px">Correction window (same for every stock and benchmark)</h3>
+   <div class="row" style="flex-wrap:wrap">${(J.eps||[]).map((e,i)=>`<button class="chip${W.s===e.s&&W.e===e.e?' on':''}" data-ep="${i}">QQQ ${e.dd}% · ${e.s} → ${e.e}${e.back?'':' · not regained'}</button>`).join('')||'<span class="mut">No QQQ correction ≥ '+J.min_dd+'% in the last year.</span>'}</div>
+   <div class="ctl" style="margin:6px 0;flex-wrap:wrap">Start <input type="date" id="rcs" value="${W.s}" min="${CL.d[0]}" max="${CL.d[CL.d.length-1]}"> End <input type="date" id="rce" value="${W.e}" min="${CL.d[0]}" max="${CL.d[CL.d.length-1]}"><button class="chip" id="rcgo">Apply</button></div>
+   ${W.bad?'<div class="tr-m" style="color:#e0a43a">The chosen window was invalid (needs ≥ 5 sessions inside the data); the default window is shown.</div>':''}
+   <div class="tr-m">Using ${W.s} → ${W.e} (${W.ei-W.si+1} sessions). Auto windows: QQQ closing peak → lowest close before the peak was regained, drawdown ≥ ${J.min_dd}%, detected from data known on the scan date.</div>
+   <div style="overflow-x:auto"><table><tr><th>Benchmark</th><th>Peak</th><th>Low</th><th>DD</th><th>Bounce</th><th>Rec %</th><th>Days→50%</th><th>Days→100%</th></tr>
+   ${RCB.map(t=>{const o=R.B[t];return o?`<tr><td><b>${t}</b></td><td>${rcF(o.peak,2)} <div class="mut" style="font-size:10px;white-space:nowrap">${CL.d[o.pi]}</div></td><td>${rcF(o.low,2)} <div class="mut" style="font-size:10px;white-space:nowrap">${CL.d[o.li]}</div></td><td>${rcP(o.dd)}</td><td>${rcP(o.bounce)}</td><td><b>${rcF(o.rec,0)}</b></td><td>${o.d50??'–'}</td><td>${o.d100??'–'}</td></tr>`:`<tr><td>${t}</td><td colspan="7" class="mut">N/A</td></tr>`}).join('')}</table></div>
+   <div class="seg" style="margin:10px 0 4px;flex-wrap:wrap">${tabs.map(([k,l])=>`<button data-rt="${k}" class="${RCV.tab===k?'on':''}">${l}</button>`).join('')}</div>
+   <div id="rcopt"></div><div id="rct"></div><div class="row" id="rcx" style="margin:4px 0"></div>
+   <h3 style="font-size:14px;margin:12px 0 4px">Recovery vs benchmarks</h3><div class="ctl"><input id="rccmp" placeholder="Compare tickers (e.g. NVDA, PLTR) — empty = top 5 of the table" value="${thE(RCV.cmp)}" style="flex:1"></div><div id="rcch"></div>
+   ${rcFormula()}`;
+  b.querySelectorAll('[data-ep]').forEach(e=>e.onclick=()=>{const x=J.eps[+e.dataset.ep];RCV.w={s:x.s,e:x.e};LS.set('rc_w',RCV.w);RENDER.rcv()});
+  $('#rcgo').onclick=()=>{const s=$('#rcs').value,e=$('#rce').value;if(!s||!e||s>=e)return toast('Start must be before end');RCV.w={s,e};LS.set('rc_w',RCV.w);RENDER.rcv()};
+  b.querySelectorAll('[data-rt]').forEach(e=>e.onclick=()=>{RCV.tab=e.dataset.rt;LS.set('rc_tab',RCV.tab);RENDER.rcv()});
+  $('#rccmp').onchange=e=>{RCV.cmp=e.target.value;rcChart()};rcTab();rcChart()};
+
+function rcTab(){const R=RCV.R,J=RCV.j,W=R.W,L=R.rows.filter(r=>r.q),o=$('#rcopt'),k=RCV.tab;let rows=[],cols=[],note='',srt=2,dir=-1;
+  const seg=(key,arr,cur)=>`<div class="seg" style="margin:3px 0;flex-wrap:wrap">${arr.map(([v,l])=>`<button data-${key}="${v}" class="${cur==v?'on':''}">${l}</button>`).join('')}</div>`;
+  const dmNote=W.def?'':'<div class="tr-m" style="color:#e0a43a">Volume columns are measured since each stock\'s low in the DEFAULT window ('+J.win.s+' → '+J.win.e+'); only Recovery % and the relative columns follow your custom window.</div>';
+  o.innerHTML='';
+  if(k==='str'){rows=L.filter(r=>r.rec!=null);const held=L.filter(r=>r.rec==null).map(r=>r.ticker);
+    note=`Sorted by Recovery %. ${held.length?`Held up (fell less than ${J.stock_dd||3}% in the window, so no Recovery %): ${held.slice(0,30).map(thE).join(', ')}${held.length>30?'…':''}`:''}`;cols=rcCols()}
+  else if(k==='fast'){rows=L.filter(r=>r.rec!=null&&r.rec>=50&&r.d50!=null);const qd=R.B.QQQ&&R.B.QQQ.d50;cols=rcCols();srt=9;dir=1;
+    note=`Recovered ≥ 50% of the drop · sorted by sessions from the low to 50% recovered (fewest first). QQQ took ${qd??'N/A (not yet 50%)'} sessions.`}
+  else if(k==='red'){o.innerHTML=seg('rb',[['QQQ','QQQ down days'],['SPY','SPY down days']],RCV.rb)+seg('rw',[[0,'5 sessions'],[1,'10 sessions'],[2,'20 sessions']],RCV.rw);
+    const ins=[];rows=L.filter(r=>{const z=(r.x.rd[RCV.rb]||[])[RCV.rw];if(!z)return false;if(z[0]<3){ins.push(r.ticker);return false}return true}).map(r=>Object.assign(r,{_z:r.x.rd[RCV.rb][RCV.rw]}));
+    const nd=rows.length?rows[0]._z[0]:(((L[0]||{}).x||{rd:{}}).rd[RCV.rb]||[])[RCV.rw]?.[0];
+    note=`${nd??0} ${RCV.rb} down days in the last ${[5,10,20][RCV.rw]} sessions.${ins.length?` <b>Insufficient Data</b> (fewer than 3 down days): ${ins.length} stocks hidden.`:''} Sorted by average excess return.`;
+    cols=[cTk,{l:'Rule',f:'perm',h:r=>rcPermC(r.perm)},{l:'Down days',f:r=>r._z[0]},{l:'Avg excess',f:r=>r._z[1],h:r=>rcP(r._z[1],2)},{l:'% up',f:r=>r._z[2],h:r=>rcF(r._z[2],0)+'%'},
+      {l:'Down capture',f:r=>r._z[3],h:r=>rcF(r._z[3],0)+'%'},{l:'Gain retention',f:r=>r._z[4],h:r=>rcF(r._z[4],1)+'%'},{l:'Recovery speed',f:r=>r._z[5],h:r=>r._z[5]==null?'<span class="mut">–</span>':r._z[5]+' s'},{l:'Regained',f:r=>r._z[6],h:r=>rcF(r._z[6],0)+'%'},{l:'Rec %',f:'rec',h:r=>rcF(r.rec,0)},cRS];srt=3}
+  else if(k==='ma'){const M=J.mas;o.innerHTML=seg('ma',M.map((m,i)=>[i,m]),RCV.ma);rows=L.filter(r=>r.x.m[RCV.ma]&&r.x.m[RCV.ma][0]<=4).map(r=>Object.assign(r,{_m:r.x.m[RCV.ma]}));
+    note=`Closed back above ${M[RCV.ma]} within the last 5 sessions and still above. Sorted by volume on the reclaim day.`;
+    cols=[cTk,{l:'Rule',f:'perm',h:r=>rcPermC(r.perm)},{l:'Reclaim date',f:r=>RCV.cl.d[RCV.cl.d.length-1-r._m[0]]},{l:'Held (sessions)',f:r=>r._m[1]},{l:'Vol × 50D',f:r=>r._m[2],h:r=>rcF(r._m[2],2)},{l:'Below before',f:r=>r._m[3],h:r=>r._m[3]+' s'},
+      {l:'All MAs',f:r=>r.x.m.filter(Boolean).length,h:r=>M.map((m,i)=>r.x.m[i]?`<span title="${m} reclaimed ${r.x.m[i][0]} sessions ago">${m.replace('EMA','E').replace('SMA','S')}</span>`:'').filter(Boolean).join(' ')||'–'},{l:'Rec %',f:'rec',h:r=>rcF(r.rec,0)},cRS];srt=4}
+  else if(k==='vol'){rows=L.filter(r=>r.rec!=null&&r.rec>=50&&r.x.dm&&((r.x.dm[0]||0)>=1.2||r.x.dm[3]||r.x.dm[1]-r.x.dm[2]>=3));
+    note='Recovered ≥ 50% with demand since the low: volume expansion ≥ 1.2×, an HV1 session, or at least 3 more accumulation than distribution days. Sorted by volume expansion.'+dmNote;
+    cols=rcCols([{l:'Vol exp',f:r=>r.x.dm[0],h:r=>rcF(r.x.dm[0],2)+'×'},{l:'Acc / Dist',f:r=>r.x.dm[1]-r.x.dm[2],h:r=>`${r.x.dm[1]} / ${r.x.dm[2]}`},{l:'HV1 since low',f:r=>r.x.dm[3]?1:0,h:r=>r.x.dm[3]?'✓':''},
+      {l:'Best range ×',f:r=>r.x.dm[4],h:r=>rcF(r.x.dm[4],1)},{l:'Strong close %',f:r=>r.x.dm[5],h:r=>rcF(r.x.dm[5],0)},{l:'HVE/HV1 5D',f:r=>r.s.hve?2:r.s.hv1?1:0,h:r=>r.s.hve?'HVE':r.s.hv1?'HV1':''},{l:'RVOL',f:r=>r.s.rvol20,h:r=>rcF(r.s.rvol20,2)}]);srt=11}
+  else if(k==='cat'){rows=L.filter(r=>r.rec!=null&&r.rec>=40&&(r.x.cat||(r.x.ep!=null&&r.x.ep<=10)));
+    note='Recovered ≥ 40% and a catalyst Candidate: a keyword-tagged Yahoo headline (Earnings beat, Guidance raise, FDA, Contract, Upgrade, Index add) or an Episodic Pivot (gap + volume) in the last 10 sessions. Headlines are matched by keywords and are NOT verified — open the news before relying on them.';
+    cols=rcCols([{l:'Catalyst (unverified)',f:r=>r.x.cat||'',h:r=>`<span style="white-space:nowrap">${thE(r.x.cat||'')}${r.x.ep!=null&&r.x.ep<=10?` EP ${r.x.ep}d ago`:''}</span>`}])}
+  else if(k==='tb'){rows=L.filter(r=>r.rec!=null&&r.rec>=50&&r.x.tb.reduce((a,b)=>a+b,0)>=3&&r.s.above50);
+    note='Candidate only. Recovered ≥ 50%, above SMA50 and at least 3 of 4 base checks on the last 10 sessions: higher low · volume dry-up · range contraction · close within 1 ADR of EMA10/20. Pattern label from the existing scanner flags (VCP, Triangle, Bull flag/HTF → Tight Flag, Tight shelf), otherwise "Tight base".';
+    cols=rcCols([{l:'Base (Candidate)',f:r=>rcPat(r.s)},{l:'Checks',f:r=>r.x.tb.reduce((a,b)=>a+b,0),h:r=>['HL','Dry','Contr','Near EMA'].map((n,i)=>r.x.tb[i]?'✓'+n:'<span class="mut">✗'+n+'</span>').join(' ')},{l:'Tight',f:r=>r.s.tight}]);srt=12}
+  if(k==='th'){rcThemeTab(o);return}
+  $('#rct').innerHTML='';table('#rct','rcv_'+k,cols,rows,{sort:srt,dir,name:'recovery_'+k+'_'+W.s+'_'+W.e});
+  $('#rct').insertAdjacentHTML('afterbegin',`<div class="tr-m" style="margin:4px 0">${note}</div>`);
+  $('#rcx').innerHTML=`<button class="chip" id="rctv">TradingView list (.txt)</button>`;$('#rctv').onclick=()=>rcTV('rcv_'+k);
+  o.querySelectorAll('[data-rb],[data-rw],[data-ma]').forEach(e=>e.onclick=()=>{if(e.dataset.rb)RCV.rb=e.dataset.rb;if(e.dataset.rw)RCV.rw=+e.dataset.rw;if(e.dataset.ma)RCV.ma=+e.dataset.ma;rcTab();rcChart()})}
+
+async function rcThemeTab(o){const J=await txLoad();if(!J){$('#rct').innerHTML='<p class="dn">Theme data unavailable.</p>';return}
+  const seg=(key,arr,cur)=>`<div class="seg" style="margin:3px 0;flex-wrap:wrap">${arr.map(([v,l])=>`<button data-${key}="${v}" class="${cur==v?'on':''}">${l}</button>`).join('')}</div>`;
+  o.innerHTML=seg('rset',[['cur','Curated'],['gics','GICS']],RCV.set)+seg('rlv',TXLV.filter(l=>J.nodes.some(n=>n.set===RCV.set&&n.lv===l)).map(l=>[l,TXL[l]]),RCV.lv);
+  const L=rcThemes(RCV.R,J,RCV.set,RCV.lv);
+  $('#rct').innerHTML=`<div class="tr-m">Groups where MANY members recover together. Needs ≥ 3 liquid members with data. ⚠ = mean Recovery % more than 15 points above the median (one or two stocks carry it).</div>
+   <div style="overflow-x:auto"><table><tr><th>#</th><th>Group</th><th>Score</th><th>Med Rec %</th><th>Med vs QQQ</th><th>&gt;SMA50</th><th>Reclaimed SMA50 (10s)</th><th>Red-day excess (10s)</th><th>Participation (≥50% rec)</th><th>HVE/HV1</th><th>Catalyst</th><th>n</th></tr>
+   ${L.map((r,i)=>`<tr><td>${r.sc!=null?i+1:''}</td><td><a href="#" data-tx="${thE(r.n.id)}"><b>${thE(r.n.name)}</b></a>${r.conc?' <span style="color:#e0a43a">⚠</span>':''}</td>
+     ${r.k<3?`<td colspan="9" class="mut">Insufficient Data (${r.k} liquid members with data)</td>`:`<td><b>${r.sc}</b></td><td>${rcF(r.rec,0)}</td><td>${rcP(r.rel,0).replace(/%/,' pt')}</td><td>${Math.round(r.a50*100)}%</td><td>${Math.round(r.rc50*100)}%</td><td>${rcP(r.rd,2)}</td><td>${Math.round(r.part*100)}%</td><td>${r.hv}</td><td>${r.cat}</td>`}<td>${r.k}/${r.nm}</td></tr>`).join('')}</table></div>`;
+  $('#rcx').innerHTML='';txWire($('#rct'));
+  o.querySelectorAll('[data-rset],[data-rlv]').forEach(e=>e.onclick=()=>{if(e.dataset.rset){RCV.set=e.dataset.rset;if(RCV.set==='gics'&&!['ecosystem','theme'].includes(RCV.lv))RCV.lv='theme'}if(e.dataset.rlv)RCV.lv=e.dataset.rlv;rcThemeTab(o)})}
+
+function rcChart(){const h=$('#rcch');if(!h)return;const R=RCV.R,CL=RCV.cl,W=R.W;let tk=(RCV.cmp||'').toUpperCase().split(/[\s,]+/).filter(Boolean);
+  if(!tk.length){const T=TBL['rcv_'+RCV.tab];tk=T&&T.view?T.view.slice(0,5).map(r=>r.ticker):[]}
+  tk=tk.filter(t=>CL.ix[t]!=null).slice(0,8);const cols=['#34c27a','#5b9cf0','#f0a030','#e5534b','#c678dd','#56b6c2','#d19a66','#e6e6e6'],bc={QQQ:'#9aa0a6',SPY:'#666',SMH:'#8d6e63',IWM:'#5c6bc0'};
+  const reb=t=>{const s=CL.c[CL.ix[t]].slice(W.si),b=s.find(x=>x!=null);return s.map(x=>x==null||b==null?null:x/b*100)};
+  const ser=tk.map((t,i)=>({v:reb(t),c:cols[i],n:t})).concat(RCB.filter(b=>CL.ix[b]!=null).map(b=>({v:reb(b),c:bc[b],n:b})));
+  h.innerHTML=thLine(ser,{ref:100,f:v=>v.toFixed(0),w:340,h:190})+`<div class="tr-m">Rebased to 100 on the window start ${W.s}; the window ends ${W.e}, the line continues to the last close. Benchmarks in grey/brown/blue.</div>`}
+
+function rcFormula(){return `<details style="margin-top:10px"><summary class="mut">Formulas and data notes</summary><div class="mut" style="font-size:12px;line-height:1.5">
+ <b>Window</b>: one start and end date for every stock and benchmark. Per stock: <b>Correction Low</b> = lowest close inside the window; <b>Pre-Correction Peak</b> = highest close inside the window up to that low; <b>Current</b> = last close.<br>
+ <b>Drawdown %</b> = Low ÷ Peak − 1 · <b>Bounce % (Return from Bottom)</b> = Current ÷ Low − 1 · <b>Recovery %</b> = (Current − Low) ÷ (Peak − Low) × 100 (100 = back at the peak; above 100 = past it). Not calculated when the stock fell less than ${RCV.j.stock_dd||3}% (listed as "held up").<br>
+ <b>Days→50% / Days→100%</b> = sessions from the low to the first close that recovered half / all of the drop. <b>Days since low</b> = sessions since the low.<br>
+ <b>Relative recovery</b> = stock Recovery % − benchmark Recovery % (points), for QQQ, SPY, SMH, IWM and the Industry benchmark = median Recovery % of liquid stocks in the same GICS sub-industry (≥ 3).<br>
+ <b>Red-day relative strength</b> (last 5/10/20 sessions, days the benchmark closed down): Avg excess = mean(stock − benchmark return) · % up = share of those days the stock closed up · Down capture = mean stock return ÷ mean benchmark return × 100 (below 100 = fell less; negative = rose) · Gain retention = last close ÷ highest close of the period × 100 · Recovery speed = median sessions to close back at the close before each down day (0 = closed up that day) · Regained = share of down days already regained. Fewer than 3 down days = Insufficient Data.<br>
+ <b>MA reclaim</b>: the last close that crossed from below to above EMA10, EMA20, SMA50, EMA200 or SMA200 within 20 sessions, still above today; held = sessions above including the reclaim day; Vol × 50D = reclaim-day volume ÷ prior 50-day average.<br>
+ <b>Recovery demand</b> (since each stock's low in the default window): Vol exp = average volume since the low ÷ average of the 50 sessions before the peak · Accumulation / Distribution = up / down closes on volume above the prior 50-day average · HV1 since low = a session with the highest volume of the prior 252 · Best range × = largest up-day range ÷ prior 20-day average range · Strong close % = up days closing in the top 30% of the range.<br>
+ <b>Theme recovery score</b> (0–100, heuristic, not backtested): 20% percentile of median Recovery % + 10% percentile of median Recovery vs QQQ + 15% share above SMA50 + 10% share that reclaimed SMA50 in 10 sessions + 15% percentile of median red-day excess (QQQ, 10 sessions) + 20% participation (share with Recovery ≥ 50%) + 5% HVE/HV1 share + 5% catalyst share.<br>
+ <b>Research</b>: on every official close the R1–R5 screens are stored in the Follow-through Tracker (Menu → Follow-through & Research; D1, D3, D5, D10, D20, D60) and all liquid stocks' recovery metrics in research/recovery/DATE.csv.gz, using only the window known that day. R1 Recovery ≥ 75% and ≥ 15 pt ahead of QQQ · R2 50% recovered at least 3 sessions sooner than QQQ · R3 ≥ 3 QQQ down days in 10 sessions, up on ≥ 60% of them, average excess ≥ +1% · R4 SMA50 reclaimed ≤ 2 sessions ago on ≥ 1.2× volume · R5 Recovery ≥ 50%, above SMA50, ≥ 3 of 4 base checks.</div></details>`}
+
+(function(){try{page('rcv','🩹 Market Recovery Radar');const g=document.querySelector('#pg-more .mgrid');if(g){const x=el('button',{className:'mbtn'},'🩹 Recovery Radar<small>leaders of the next leg · after a correction</small>');x.style.borderColor='#34c27a';x.onclick=()=>openPg('rcv');g.prepend(x)}
+  if(typeof txHome==='function'){const _h=txHome;txHome=async function(){await _h();const r=document.querySelector('#txhome .row');if(r&&!r.querySelector('#txrc')){const c=el('button',{className:'chip',id:'txrc'},'🩹 Recovery Radar');c.onclick=()=>openPg('rcv');r.append(c)}};setTimeout(()=>txHome(),350)}
+}catch(e){console.error('Recovery Radar',e)}})();
+"""
