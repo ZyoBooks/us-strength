@@ -1,0 +1,190 @@
+# ================================================================== v16: Theme Radar (page JS)
+V16_JS = r"""
+/* ================= v16: Theme Radar =================
+   Scores every theme basket (default or edited on this device) with the same formulas, from th/f.json:
+   per stock and session: 1-day return, RS rating, relative volume, above-SMA50 and 52-week-high flags.
+   Regular-session daily closes only; pre-market and after-hours are shown separately and never enter a score.
+   The Theme Ignition Score is a heuristic. It has NOT been backtested and is not a probability. */
+var THR={f:null,ld:null,tab:LS.get('thr_tab','rank'),sel:null,ms:'rs',cache:null};
+const THP={Emerging:'#5b9cf0',Ignition:'#f0a030',Expansion:'#34c27a',Exhaustion:'#c9a227',Failed:'#e5534b',Unconfirmed:'#8a8f98'};
+const thE=t=>typeof esc5==='function'?esc5(t):String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const thP=(x,d=1)=>x==null||!isFinite(x)?'–':(x>0?'+':'')+(x*100).toFixed(d)+'%';
+const thN=(x,d=0)=>x==null||!isFinite(x)?'–':(+x).toFixed(d);
+const thMed=a=>{a=a.filter(x=>x!=null&&isFinite(x)).sort((p,q)=>p-q);if(!a.length)return null;const m=a.length>>1;return a.length%2?a[m]:(a[m-1]+a[m])/2};
+const thAvg=a=>{a=a.filter(x=>x!=null&&isFinite(x));return a.length?a.reduce((p,q)=>p+q,0)/a.length:null};
+const thCl=x=>x==null||!isFinite(x)?0:Math.max(0,Math.min(1,x));
+async function thLoad(){if(THR.f)return THR.f;if(!THR.ld)THR.ld=fetch('th/f.json',{cache:'no-cache'}).then(r=>r.ok?r.json():null).catch(()=>null).then(j=>{if(!j)return null;
+  const W=j.d.length,T={};for(const t in j.t){const [a,b,c,f]=j.t[t];const num=s=>s.split(',').map(x=>x===''?null:+x);
+    const r=num(a).map(x=>x==null?null:x/1e4),rs=num(b),rv=num(c).map(x=>x==null?null:x/10),fl=[...f].map(Number);const P=new Array(W).fill(null);let p=null;
+    for(let i=0;i<W;i++){if(r[i]!=null){p=(p==null?1:p)*(1+r[i]);P[i]=p}else if(p!=null&&!(fl[i]&4))P[i]=p}
+    T[t]={r,rs,rv,fl,P}}THR.f={d:j.d,W,T};THR.cache=null;return THR.f});return THR.ld}
+function thRet(x,i,k){if(!x||i-k<0)return null;const a=x.P[i],b=x.P[i-k];return a!=null&&b!=null&&!(x.fl[i]&4)?a/b-1:null}
+function thBaskets(){const out=[],seen=new Set();const src=(typeof THM!=='undefined'&&THM)||D.themes||{};
+  for(const n of Object.keys(src)){out.push({name:n,tk:[...new Set(src[n])],etf:false,custom:!!(typeof CT!=='undefined'&&CT)});seen.add(n)}
+  for(const n of Object.keys(D16.etf||{}))out.push({name:n,tk:D16.etf[n],etf:true});return out}
+/* metrics of one basket on session i */
+function thCalc(F,tk,i){const N=tk.length,m=tk.map(t=>[t,F.T[t]]).filter(([t,x])=>x&&!(x.fl[i]&4)&&x.P[i]!=null),n=m.length;
+  const S=F.T.SPY,Q=F.T.QQQ,o={N,n,i};if(n<1)return o;const col=f=>m.map(([t,x])=>f(x,t));
+  for(const k of [1,5,20,60]){const a=col(x=>thRet(x,i,k));o['a'+k]=thAvg(a);o['m'+k]=thMed(a);o['c'+k]=a.filter(x=>x!=null).length}
+  o.spy20=thRet(S,i,20);o.qqq20=thRet(Q,i,20);o.spy60=thRet(S,i,60);o.qqq60=thRet(Q,i,60);
+  o.medRS=thMed(col(x=>x.rs[i]));o.adv1=thAvg(col(x=>{const r=thRet(x,i,1);return r==null?null:r>0?1:0}));
+  o.up5=thAvg(col(x=>{const r=thRet(x,i,5);return r==null?null:r>0?1:0}));o.a50=thAvg(col(x=>x.fl[i]&1?1:0));
+  o.nhT=col(x=>x.fl[i]&2?1:0).reduce((p,q)=>p+q,0);o.nh10=col(x=>{for(let j=Math.max(0,i-9);j<=i;j++)if(x.fl[j]&2)return 1;return 0}).reduce((p,q)=>p+q,0);
+  o.rvT=col(x=>x.rv[i]!=null&&x.rv[i]>=2?1:0).reduce((p,q)=>p+q,0);
+  o.vol5=thAvg(col(x=>{let mx=null;for(let j=Math.max(0,i-4);j<=i;j++)if(x.rv[j]!=null)mx=Math.max(mx??0,x.rv[j]);return mx==null?null:mx>=2?1:0}));
+  o.rv5=thMed(col(x=>thAvg(x.rv.slice(Math.max(0,i-4),i+1))));
+  o.rsUp=i>=10?thAvg(col(x=>x.rs[i]!=null&&x.rs[i-10]!=null?(x.rs[i]-x.rs[i-10]>=5?1:0):null)):null;
+  o.m20l=i>=30?thMed(col(x=>thRet(x,i-10,20))):null;
+  o.ok=n>=3&&n/N>=0.6&&o.c20>=3&&i>=30;
+  if(o.ok){const bench=Math.max(o.spy20??-9,o.qqq20??-9),ex=o.a20!=null&&bench>-9?o.a20-bench:null;
+    const s={rs:12.5*thCl((o.medRS-50)/40)+12.5*thCl(ex/0.15),br:10*thCl(o.a50)+10*thCl(o.up5),vol:10*thCl(o.vol5)+10*thCl((o.rv5-1)/1),
+      hi:20*thCl(o.nh10/n/0.5),mo:7.5*thCl((o.m20-o.m20l)/0.10)+7.5*thCl(o.rsUp)};o.ex20=ex;o.sub=s;o.score=Math.round(s.rs+s.br+s.vol+s.hi+s.mo)}
+  return o}
+function thPhase(H){const L=H.length,s=H.map(h=>h&&h.ok?h.score:null),T=H[L-1];if(!T||!T.ok)return['Unconfirmed','Not enough members with data (needs ≥ 3 and ≥ 60% of the basket).'];
+  const at=k=>s[L-1-k],rng=(a,b)=>s.slice(Math.max(0,L-1-b),L-a).filter(x=>x!=null),cnt=(a,b,f)=>rng(a,b).filter(f).length;
+  const sc=at(0),pmax=Math.max(...rng(3,22),-1),mx20=Math.max(...rng(0,19),-1),min_old=Math.min(...rng(8,25),999);
+  const a5=thAvg(rng(0,4)),aOld=thAvg(rng(10,14)),rs10=H[L-11]&&H[L-11].medRS;
+  if(pmax>=60&&sc<35&&((T.a5!=null&&T.a5<=-0.08)||T.a50<0.3))return['Failed',`Score was ≥ 60 within the prior 20 sessions (peak ${pmax}) and is now ${sc}; 5D avg return ${thP(T.a5)}, ${thN(T.a50*100)}% above SMA50.`];
+  if(mx20>=60&&sc<=mx20-20&&T.m60!=null&&T.m60>=0.25&&T.a5!=null&&T.a5<0)return['Exhaustion',`Big run (median 60D ${thP(T.m60,0)}) but the score fell from ${mx20} to ${sc} and the 5D avg return is negative.`];
+  if(cnt(0,4,x=>x>=60)>=3&&min_old<45)return['Ignition',`Score ≥ 60 on ${cnt(0,4,x=>x>=60)} of the last 5 sessions, after being below 45 (${min_old}) 8–25 sessions ago.`];
+  if(cnt(0,9,x=>x>=55)>=7&&T.a50>=0.6&&T.a20>0)return['Expansion',`Score ≥ 55 on ${cnt(0,9,x=>x>=55)} of the last 10 sessions, ${thN(T.a50*100)}% above SMA50, 20D avg ${thP(T.a20)}.`];
+  if(a5!=null&&aOld!=null&&a5-aOld>=10&&sc>=35&&sc<60&&rs10!=null&&T.medRS>rs10)return['Emerging',`5-session avg score ${thN(a5)} vs ${thN(aOld)} two weeks earlier; median RS ${thN(T.medRS)} (was ${thN(rs10)}).`];
+  if(sc>=60)return['Unconfirmed',`Score ${sc} today but ≥ 60 on only ${cnt(0,4,x=>x>=60)} of the last 5 sessions: one strong day does not set a phase.`];
+  return['Unconfirmed','No multi-day pattern that matches a phase rule.']}
+function thAll(F){if(THR.cache)return THR.cache;const L=F.W,res=thBaskets().map(b=>{const H=[];for(let i=Math.max(0,L-60);i<L;i++)H.push(thCalc(F,b.tk,i));
+  const T=H[H.length-1],[ph,why]=thPhase(H);return Object.assign(b,{H,T,ph,why})});
+  const rk=k=>{const v=res.filter(r=>r.H[r.H.length-1-k]&&r.H[r.H.length-1-k].ok).sort((a,b)=>b.H[b.H.length-1-k].score-a.H[a.H.length-1-k].score);v.forEach((r,j)=>r['rk'+k]=j+1)};rk(0);rk(5);
+  res.forEach(r=>r.dr=r.rk0&&r.rk5?r.rk5-r.rk0:null);THR.cache=res;return res}
+/* small SVG line chart: series=[{v:[...],c:'#..',n:'label'}] */
+function thLine(series,o={}){const w=o.w||330,h=o.h||120,pad=24;const all=series.flatMap(s=>s.v).filter(x=>x!=null&&isFinite(x));if(all.length<2)return '<div class="mut">Not enough data</div>';
+  let lo=o.lo??Math.min(...all),hi=o.hi??Math.max(...all);if(hi-lo<1e-9){hi+=1;lo-=1}const L=Math.max(...series.map(s=>s.v.length));
+  const X=i=>pad+i/(L-1)*(w-pad-6),Y=v=>6+(1-(v-lo)/(hi-lo))*(h-22);let g='';
+  if(o.ref!=null&&o.ref>lo&&o.ref<hi)g+=`<line x1="${pad}" x2="${w-6}" y1="${Y(o.ref)}" y2="${Y(o.ref)}" stroke="#555" stroke-dasharray="3 3"/>`;
+  for(const s of series){const p=s.v.map((v,i)=>v==null||!isFinite(v)?null:`${X(i).toFixed(1)},${Y(v).toFixed(1)}`);let seg='',out='';for(const q of p){if(q){seg+=q+' '}else if(seg){out+=`<polyline fill="none" stroke="${s.c}" stroke-width="1.6" points="${seg}"/>`;seg=''}}if(seg)out+=`<polyline fill="none" stroke="${s.c}" stroke-width="1.6" points="${seg}"/>`;g+=out}
+  const f=o.f||(v=>v.toFixed(0));g+=`<text x="2" y="12" fill="#8a8f98" font-size="10">${f(hi)}</text><text x="2" y="${h-12}" fill="#8a8f98" font-size="10">${f(lo)}</text>`;
+  const lg=series.map(s=>{const l=[...s.v].reverse().find(x=>x!=null);return `<span style="color:${s.c}">■</span> ${s.n}${l!=null?' '+f(l):''}`}).join(' &nbsp; ');
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:520px;height:auto">${g}</svg><div class="mut" style="font-size:11px">${lg}</div>`}
+function thHeatC(v,sc=0.1){if(v==null||!isFinite(v))return 'transparent';const a=Math.min(1,Math.abs(v)/sc);return v>=0?`rgba(52,194,122,${0.12+0.6*a})`:`rgba(229,83,75,${0.12+0.6*a})`}
+function thExtAgg(tk){const E=D16.ext||{},pre=tk.map(t=>E[t]&&E[t].pre).filter(Boolean),ah=tk.map(t=>E[t]&&E[t].ah).filter(Boolean);
+  return {pre:pre.length?thMed(pre.map(x=>x[1])):null,preN:pre.length,preV:pre.reduce((a,x)=>a+x[2],0),ah:ah.length?thMed(ah.map(x=>x[1])):null,ahN:ah.length,ahV:ah.reduce((a,x)=>a+x[2],0)}}
+const thPh=p=>`<span style="background:${THP[p]};color:#0b0d10;border-radius:999px;padding:1px 8px;font-size:11px;font-weight:600">${p}</span>`;
+const thSc=r=>r.T&&r.T.ok?`<b style="font-size:20px">${r.T.score}</b><span class="mut">/100</span>`:'<b class="mut">N/A</b>';
+(function(){const g=document.querySelector('#pg-more .mgrid');if(!g)return;const b=el('button',{className:'mbtn'},'Theme Radar<small>which themes are igniting · score · life cycle · events</small>');b.style.borderColor='#f0a030';b.onclick=()=>openPg('thr');g.prepend(b)})();
+page('thr','Theme Radar');
+(function(){const s=document.createElement('style');s.textContent=`.thc{border:1px solid var(--line);border-radius:12px;padding:10px;margin:8px 0;cursor:pointer}.thc:active{opacity:.7}.thg{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;font-size:12px}.thg div{text-align:center}.thg small{display:block;color:#8a8f98;font-size:10px}
+.thh td,.thh th{padding:5px 4px;font-size:12px;text-align:center}.thh td:first-child{text-align:left;max-width:130px}.thb{height:6px;border-radius:3px;background:#2a2f36;overflow:hidden}.thb i{display:block;height:100%;background:#f0a030}
+.thsub{display:grid;grid-template-columns:1fr auto;gap:2px 8px;font-size:12px;margin:4px 0}.thf{font-size:11px;color:#8a8f98;margin:0 0 6px}`;document.head.append(s)})();
+RENDER.thr=async()=>{const b=$('#thr-body');if(typeof D16==='undefined'||!D16.ok){b.innerHTML='<p class="mut">Theme Radar is not available in this build.</p>';return}
+  if(!THR.f){b.innerHTML='<p class="mut">Loading theme data…</p>';await thLoad();if(!THR.f){b.innerHTML='<p class="dn">Could not load th/f.json. Check the connection and open this page again.</p>';return}}
+  const F=THR.f,R=thAll(F);const tabs=[['rank','Ranking'],['heat','Heatmap'],['disc','Discover'],['ev','Events'],['ed','Edit baskets']];
+  const miss=(typeof CT!=='undefined'&&CT)?Object.keys(D.themes||{}).filter(n=>!(n in CT)):[];
+  let h=`<p class="note" style="margin:0 0 6px">Daily closes to ${F.d[F.W-1]} (regular session). Score = heuristic, <b>not backtested</b>, not a probability. ${(D16.missing||[]).length?`No price data for: ${D16.missing.map(thE).join(', ')} (shown as N/A).`:''}</p>`;
+  if(miss.length)h+=`<div class="banner YELLOW" style="margin:6px 0">Your edited theme list is missing ${miss.length} default basket(s): ${miss.map(thE).join(', ')} <button class="chip" id="thadd">Add them</button></div>`;
+  h+=`<div class="row" style="margin:8px 0;flex-wrap:wrap;gap:6px">${tabs.map(([k,l])=>`<button class="chip${THR.tab===k&&!THR.sel?' on':''}" data-tht="${k}">${l}</button>`).join('')}</div><div id="thx"></div>`;b.innerHTML=h;
+  b.querySelectorAll('[data-tht]').forEach(x=>x.onclick=()=>{THR.tab=x.dataset.tht;THR.sel=null;LS.set('thr_tab',THR.tab);RENDER.thr()});
+  const ad=$('#thadd');if(ad)ad.onclick=()=>{const t=Object.assign({},CT);miss.forEach(n=>t[n]=D.themes[n]);thSaveThemes(t);toast(miss.length+' baskets added')};
+  const x=$('#thx');if(THR.sel){x.innerHTML=thDetail(F,R.find(r=>r.name===THR.sel));thWireDetail(F);return}
+  if(THR.tab==='rank')x.innerHTML=thRank(R);else if(THR.tab==='heat')x.innerHTML=thHeat(R);else if(THR.tab==='disc')x.innerHTML=thDisc();else if(THR.tab==='ev'){x.innerHTML='<p class="mut">Loading prices…</p>';thEvents(x)}else x.innerHTML=thEditor();
+  x.querySelectorAll('[data-ths]').forEach(e=>e.onclick=()=>{THR.sel=e.dataset.ths;RENDER.thr();scrollTo(0,0)});if(THR.tab==='ed')thWireEditor();if(THR.tab==='disc')thWireDisc()};
+function thRank(R){const v=R.slice().sort((a,b)=>(b.T&&b.T.ok?b.T.score:-1)-(a.T&&a.T.ok?a.T.score:-1));
+  return `<p class="thf">Tap a theme for the scorecard, charts and members. Δ = rank change vs 5 sessions ago.</p>`+v.map(r=>{const T=r.T||{},E=thExtAgg(r.tk);
+   return `<div class="thc" data-ths="${thE(r.name)}"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div><b>${r.rk0?r.rk0+'. ':''}${thE(r.name)}</b>${r.etf?' <span class="mut">ETF</span>':''}<div style="margin-top:3px">${thPh(r.ph)} <span class="mut" style="font-size:11px">${r.dr==null?'':r.dr>0?'<span class="up">▲'+r.dr+'</span>':r.dr<0?'<span class="dn">▼'+(-r.dr)+'</span>':'='} · data ${T.n||0}/${T.N||r.tk.length}</span></div></div><div style="text-align:right">${thSc(r)}</div></div>
+   <div class="thb" style="margin:6px 0"><i style="width:${T.ok?T.score:0}%"></i></div><div class="thg"><div><small>1D</small><span class="${pc(T.a1)}">${thP(T.a1)}</span></div><div><small>5D</small><span class="${pc(T.a5)}">${thP(T.a5)}</span></div><div><small>20D</small><span class="${pc(T.a20)}">${thP(T.a20)}</span></div><div><small>&gt;SMA50</small>${T.a50==null?'–':thN(T.a50*100)+'%'}</div><div><small>52wH 10d</small>${T.nh10??'–'}</div></div>
+   ${E.preN?`<div class="mut" style="font-size:11px;margin-top:4px">Pre-market today (median of ${E.preN}): <span class="${pc(E.pre)}">${E.pre>0?'+':''}${E.pre.toFixed(1)}%</span>${E.ahN?` · After hours: <span class="${pc(E.ah)}">${E.ah>0?'+':''}${E.ah.toFixed(1)}%</span>`:''}</div>`:''}</div>`}).join('')}
+function thHeat(R){const v=R.slice().sort((a,b)=>(b.T&&b.T.a20!=null?b.T.a20:-9)-(a.T&&a.T.a20!=null?a.T.a20:-9));
+  return `<p class="thf">Average return of members (regular session). Sorted by 20D. Tap a row for details.</p><div class="tw"><table class="thh"><tr><th>Theme</th><th>1D</th><th>5D</th><th>20D</th><th>60D</th><th>Score</th></tr>${v.map(r=>{const T=r.T||{};
+   return `<tr data-ths="${thE(r.name)}" style="cursor:pointer"><td>${thE(r.name)}</td>${[[T.a1,.04],[T.a5,.1],[T.a20,.2],[T.a60,.4]].map(([x,s])=>`<td style="background:${thHeatC(x,s)}">${thP(x,0)}</td>`).join('')}<td>${T.ok?T.score:'N/A'}</td></tr>`}).join('')}</table></div>`}
+function thFormula(){return `<details class="thf"><summary>Score formula (heuristic, not backtested)</summary>
+ <b>RS 25</b> = 12.5 × clamp((median member RS − 50) / 40) + 12.5 × clamp((equal-weight 20D return − the better of SPY/QQQ 20D) / 15%).<br>
+ <b>Breadth 20</b> = 10 × share above SMA50 + 10 × share with a positive 5D return.<br>
+ <b>Volume 20</b> = 10 × share with relative volume ≥ 2× on any of the last 5 sessions + 10 × clamp((median 5-session avg relative volume − 1) / 1). Relative volume = volume ÷ prior 50-session average.<br>
+ <b>52-week highs 20</b> = 20 × clamp(share of members with a 52-week closing high in the last 10 sessions / 50%).<br>
+ <b>Acceleration 15</b> = 7.5 × clamp((median 20D return now − 10 sessions ago) / 10 points) + 7.5 × share whose RS rose ≥ 5 in 10 sessions.<br>
+ clamp keeps a value between 0 and 1. A score needs ≥ 3 members with data and ≥ 60% of the basket; otherwise N/A.<br>
+ <b>Life cycle</b> (checked in this order, using the last 25 sessions): <b>Failed</b> = score ≥ 60 within the prior 20 sessions, now &lt; 35, and 5D avg ≤ −8% or &lt; 30% above SMA50. <b>Exhaustion</b> = score fell ≥ 20 from its 20-session high (≥ 60), median 60D ≥ +25%, 5D avg &lt; 0. <b>Ignition</b> = score ≥ 60 on ≥ 3 of the last 5 sessions and &lt; 45 at some point 8–25 sessions ago. <b>Expansion</b> = score ≥ 55 on ≥ 7 of the last 10 sessions, ≥ 60% above SMA50, 20D avg &gt; 0. <b>Emerging</b> = 5-session avg score up ≥ 10 vs two weeks earlier, score 35–59, median RS rising. Otherwise <b>Unconfirmed</b>. One strong day never sets a phase.</details>`}
+function thWinner(rows){const W=rows.filter(r=>r.r20!=null&&r.r20>0&&r.a50);const pr=(k)=>{const v=W.map(r=>r[k]).filter(x=>x!=null).sort((a,b)=>a-b);return x=>x==null||v.length<2?null:v.filter(y=>y<=x).length/v.length};
+  const p5=pr('r5'),p20=pr('r20'),prs=pr('rs');rows.forEach(r=>{r.win=W.includes(r)?Math.round(100*thAvg([p5(r.r5),p20(r.r20),prs(r.rs)])):null})}
+function thDetail(F,r){if(!r)return '<p class="mut">Theme not found.</p>';const T=r.T||{},L=F.W,i=L-1,E=thExtAgg(r.tk),D=D16.ext||{};
+  const rows=r.tk.map(t=>{const x=F.T[t],s=(typeof S!=='undefined'&&S[t])||{};if(!x)return {ticker:t,na:1,industry:s.industry};
+    return {ticker:t,industry:s.industry||s.sector,r1:thRet(x,i,1),r5:thRet(x,i,5),r20:thRet(x,i,20),r60:thRet(x,i,60),rs:x.rs[i],rv:x.rv[i],a50:!!(x.fl[i]&1),nh:!!(x.fl[i]&2),
+     sp:x.P.slice(L-60).map(p=>p),pre:D[t]&&D[t].pre,ah:D[t]&&D[t].ah,fh:s['%_from_52w_high']}});thWinner(rows);
+  rows.sort((a,b)=>(a.na?1:0)-(b.na?1:0)||((THR.ms==='win'?(b.win??-1)-(a.win??-1):THR.ms==='r20'?(b.r20??-9)-(a.r20??-9):(b.rs??-1)-(a.rs??-1))));
+  const H=r.H,sc=H.map(h=>h.ok?h.score:null),bE=(k)=>H.map(h=>h['a'+k]);
+  const idx=(key)=>{const s=F.T[key];if(!s)return null;const base=i-59;const tk=r.tk.filter(t=>F.T[t]);let ew=[],v=1;for(let j=base;j<=i;j++){if(j>base){const a=thAvg(tk.map(t=>F.T[t].r[j]));v*=1+(a??0)}ew.push(v)}
+    return ew.map((e,j)=>{const b=s.P[base+j],b0=s.P[base];return b!=null&&b0!=null?100*e/(b/b0):null})};
+  const sub=T.sub||{};const SB=[['Relative Strength',sub.rs,25],['Breadth',sub.br,20],['Volume Expansion',sub.vol,20],['52-week High Clusters',sub.hi,20],['Momentum Acceleration',sub.mo,15]];
+  const st=(l,v)=>`<div><small>${l}</small>${v}</div>`;
+  return `<button class="chip" id="thbk">← All themes</button><h3 style="margin:10px 0 2px">${thE(r.name)}${r.etf?' <span class="mut">(ETF basket)</span>':''}</h3>
+  <div style="display:flex;gap:10px;align-items:center;margin:4px 0">${thSc(r)} ${thPh(r.ph)} <span class="mut" style="font-size:12px">rank ${r.rk0||'–'}${r.dr?` (${r.dr>0?'▲':'▼'}${Math.abs(r.dr)} vs 5 sessions ago)`:''}</span></div>
+  <p class="thf">${thE(r.why)}</p><p class="thf">Data completeness: <b>${T.n||0} of ${T.N||r.tk.length}</b> members have prices today${T.c60!=null?`, ${T.c60} have 60 sessions of history`:''}.</p>
+  <h4 style="margin:10px 0 4px">Scorecard</h4>${SB.map(([l,v,m])=>`<div class="thsub"><span>${l}</span><b>${v==null?'N/A':v.toFixed(1)} / ${m}</b></div><div class="thb"><i style="width:${v==null?0:v/m*100}%"></i></div>`).join('')}${thFormula()}
+  <h4 style="margin:12px 0 4px">Strength (regular session)</h4><div class="tw"><table class="thh"><tr><th></th><th>1D</th><th>5D</th><th>20D</th><th>60D</th></tr>
+   <tr><td>Average</td>${[1,5,20,60].map(k=>`<td class="${pc(T['a'+k])}">${thP(T['a'+k])}</td>`).join('')}</tr><tr><td>Median</td>${[1,5,20,60].map(k=>`<td class="${pc(T['m'+k])}">${thP(T['m'+k])}</td>`).join('')}</tr>
+   <tr><td>vs SPY</td><td></td><td></td><td class="${pc(T.a20-T.spy20)}">${thP(T.a20!=null&&T.spy20!=null?T.a20-T.spy20:null)}</td><td class="${pc(T.a60-T.spy60)}">${thP(T.a60!=null&&T.spy60!=null?T.a60-T.spy60:null)}</td></tr>
+   <tr><td>vs QQQ</td><td></td><td></td><td class="${pc(T.a20-T.qqq20)}">${thP(T.a20!=null&&T.qqq20!=null?T.a20-T.qqq20:null)}</td><td class="${pc(T.a60-T.qqq60)}">${thP(T.a60!=null&&T.qqq60!=null?T.a60-T.qqq60:null)}</td></tr></table></div>
+  <div class="thg" style="margin:8px 0">${st('Advancing',T.adv1==null?'–':thN(T.adv1*100)+'%')}${st('&gt; SMA50',T.a50==null?'–':thN(T.a50*100)+'%')}${st('52wH today',T.nhT??'–')}${st('52wH 10d',T.nh10??'–')}${st('RVOL ≥ 2×',T.rvT??'–')}</div>
+  <div class="thg" style="grid-template-columns:repeat(2,1fr)">${st('Median RS',thN(T.medRS))}${st('Median RS 10 sessions ago',thN(H[H.length-11]&&H[H.length-11].medRS))}</div>
+  <h4 style="margin:12px 0 4px">Pre-market &amp; after hours <span class="mut" style="font-weight:400">(separate from all scores)</span></h4>
+  <p class="thf">${D16.ext_why?'N/A: '+thE(D16.ext_why):`Today's pre-market 04:00–09:30 ET vs prior regular close: ${E.preN?`median <b class="${pc(E.pre)}">${E.pre>0?'+':''}${E.pre.toFixed(1)}%</b> (${E.preN} stocks, ${(E.preV/1e6).toFixed(2)}M shares)`:'N/A'}. After hours 16:00 ET → build (${thE(D16.built_ny||'?')} NY) vs today's regular close: ${E.ahN?`median <b class="${pc(E.ah)}">${E.ah>0?'+':''}${E.ah.toFixed(1)}%</b> (${E.ahN} stocks, ${(E.ahV/1e6).toFixed(2)}M shares)`:'N/A'}. Source: Yahoo 5-minute bars; thin trading can make these prices unreliable.`}</p>
+  <h4 style="margin:12px 0 4px">Charts · last 60 sessions</h4><div class="thf">Ignition Score</div>${thLine([{v:sc,c:'#f0a030',n:'Score'}],{lo:0,hi:100,ref:60})}
+  <div class="thf" style="margin-top:8px">Breadth</div>${thLine([{v:H.map(h=>h.a50==null?null:h.a50*100),c:'#34c27a',n:'% above SMA50'},{v:H.map(h=>h.up5==null?null:h.up5*100),c:'#5b9cf0',n:'% up over 5D'}],{lo:0,hi:100,ref:50,f:v=>v.toFixed(0)+'%'})}
+  <div class="thf" style="margin-top:8px">RS line (equal-weight basket ÷ index, start = 100)</div>${thLine([{v:idx('SPY'),c:'#f0a030',n:'vs SPY'},{v:idx('QQQ'),c:'#c678dd',n:'vs QQQ'}],{ref:100,f:v=>v.toFixed(0)})}
+  <h4 style="margin:12px 0 4px">Members</h4><div class="row" style="gap:6px;flex-wrap:wrap;margin:0 0 6px">${[['rs','Sort: RS'],['win','Winner-Only Score'],['r20','20D']].map(([k,l])=>`<button class="chip${THR.ms===k?' on':''}" data-thm="${k}">${l}</button>`).join('')}<button class="chip" data-tks="${r.tk.join(',')}" data-act="fv">Finviz charts</button><button class="chip" data-tks="${r.tk.join(',')}" data-act="copy">Copy</button></div>
+  <p class="thf"><b>Winner-Only Score</b> (0–100) is given only to members that are winners now (20D return &gt; 0 and above SMA50): the average of their percentile ranks <i>among the winners</i> for 5D return, 20D return and RS. Others show –.</p>
+  ${rows.map(m=>m.na?`<div class="thc" style="cursor:default"><b>${thE(m.ticker)}</b> <span class="mut">N/A — no price data in this build</span></div>`:`<div class="thc" style="cursor:default"><div style="display:flex;justify-content:space-between;gap:6px"><div>${tkc(m)}</div><div style="text-align:right">${spark(m.sp.map((p,j,a)=>{const f=a.find(z=>z!=null);return p==null||f==null?null:Math.max(1,Math.min(99,50+(p/f-1)*100))}),90,26)}<div style="font-size:12px">RS <b>${thN(m.rs)}</b> · Win <b>${m.win??'–'}</b></div></div></div>
+   <div class="thg" style="margin-top:4px">${st('1D',`<span class="${pc(m.r1)}">${thP(m.r1)}</span>`)}${st('5D',`<span class="${pc(m.r5)}">${thP(m.r5)}</span>`)}${st('20D',`<span class="${pc(m.r20)}">${thP(m.r20)}</span>`)}${st('RVOL',m.rv==null?'–':m.rv.toFixed(1)+'×')}${st('Flags',(m.a50?'&gt;50 ':'')+(m.nh?'52wH':'')||'–')}</div>
+   <div class="mut" style="font-size:11px;margin-top:3px">Pre-mkt: ${m.pre?`<span class="${pc(m.pre[1])}">${m.pre[1]>0?'+':''}${m.pre[1].toFixed(1)}%</span> (${(m.pre[2]/1e3).toFixed(0)}k sh, last ${m.pre[3]})`:'N/A'} · After hrs: ${m.ah?`<span class="${pc(m.ah[1])}">${m.ah[1]>0?'+':''}${m.ah[1].toFixed(1)}%</span> (${(m.ah[2]/1e3).toFixed(0)}k sh, last ${m.ah[3]})`:'N/A'}</div></div>`).join('')}`}
+function thWireDetail(F){const k=$('#thbk');if(k)k.onclick=()=>{THR.sel=null;RENDER.thr()};document.querySelectorAll('[data-thm]').forEach(b=>b.onclick=()=>{THR.ms=b.dataset.thm;RENDER.thr()})}
+/* ---- Discover ---- */
+function thDisc(){const G=(D16.disc||{}).groups||[];
+  let h=`<p class="thf"><b>Potential Emerging Theme</b> = a group of stocks igniting together. Rule: ${thE((D16.disc||{}).rule||'')} Today ${(D16.disc||{}).n_cand||0} stocks pass the stock rule. "Seen" = sessions out of the last ${G[0]?G[0].days:5} on which ≥ 3 of these stocks passed together (1 = could be a one-day spike).</p>`;
+  if(!G.length)return h+'<p class="mut">No group of ≥ 3 stocks qualifies today.</p>';
+  return h+G.map((g,j)=>`<div class="thc" style="cursor:default"><div style="display:flex;justify-content:space-between"><b>${thE(g.name)}</b>${g.new?'<span style="color:#f0a030;font-size:12px">Potential Emerging Theme</span>':'<span class="mut" style="font-size:12px">mostly in a basket already</span>'}</div>
+   <div class="mut" style="font-size:12px">${thE(g.kind)} · ${g.members.length} stocks · seen ${g.seen}/${g.days} sessions · ${Math.round(g.covered*100)}% already in a basket · median 20D ${g.med_r20==null?'–':(g.med_r20>0?'+':'')+g.med_r20+'%'}</div>
+   <div style="margin:6px 0;font-size:13px">${g.members.map((t,k)=>`<b>${thE(t)}</b> <span class="mut">${g.rs[k]??''}</span>`).join(' · ')}</div>
+   <div class="row" style="gap:6px;flex-wrap:wrap"><button class="chip" data-tks="${g.members.join(',')}" data-act="fv">Finviz charts</button><button class="chip" data-thsv="${j}">Save as theme…</button></div></div>`).join('')}
+function thWireDisc(){document.querySelectorAll('[data-thsv]').forEach(b=>b.onclick=()=>{const g=D16.disc.groups[+b.dataset.thsv];const n=prompt('Name for this theme',g.name);if(!n)return;
+  const t=Object.assign({},(typeof THM!=='undefined'&&THM)||D.themes);if(t[n]&&!confirm(`"${n}" exists. Replace its stocks?`))return;t[n]=g.members.slice();thSaveThemes(t);toast('Saved theme '+n)})}
+/* ---- Edit baskets (same storage as the Sectors → Themes editor) ---- */
+function thSaveThemes(t){THM=t;CT=t;LS.set('usrs_themes',t);THR.cache=null;RENDER.thr()}
+function thEditor(){const src=(typeof THM!=='undefined'&&THM)||D.themes;const names=Object.keys(src);
+  return `<p class="thf">Saved on this device (same list as Sectors → Themes → Edit themes). A stock may be in several baskets; market-wide statistics still count each stock once. Stocks outside tonight's download have no data until they are added to the default list in the app's code. ETF baskets are fixed: ${Object.keys(D16.etf||{}).map(thE).join(', ')}.</p>
+  <select id="thsel" style="width:100%"><option value="">+ New basket</option>${names.map(n=>`<option>${thE(n)}</option>`).join('')}</select>
+  <input id="thnm" placeholder="Basket name" style="width:100%;margin:8px 0"><textarea id="thtk" rows="3" style="width:100%;background:var(--chip);color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:8px" placeholder="Tickers, comma separated"></textarea>
+  <div id="thchk" class="thf"></div><div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px"><button class="chip" id="thsv">Save</button><button class="chip" id="thdl">Delete</button><button class="chip" id="thrs">Reset to default baskets</button></div>`}
+function thWireEditor(){const src=()=>(typeof THM!=='undefined'&&THM)||D.themes;const sel=$('#thsel'),nm=$('#thnm'),tk=$('#thtk'),ck=$('#thchk');
+  const chk=()=>{const a=tk.value.toUpperCase().split(/[\s,]+/).filter(Boolean),no=a.filter(t=>!THR.f.T[t]);ck.innerHTML=a.length?`${a.length} tickers${no.length?` · <span class="dn">no data: ${no.map(thE).join(', ')}</span>`:' · all have data'}`:''};
+  sel.onchange=()=>{const n=sel.value;nm.value=n;tk.value=n?(src()[n]||[]).join(', '):'';chk()};tk.oninput=chk;
+  $('#thsv').onclick=()=>{const n=nm.value.trim(),a=[...new Set(tk.value.toUpperCase().split(/[\s,]+/).filter(Boolean))];if(!n||!a.length)return toast('Name and tickers needed');
+    const t=Object.assign({},src());if(sel.value&&sel.value!==n)delete t[sel.value];t[n]=a;thSaveThemes(t);toast('Saved '+n)};
+  $('#thdl').onclick=()=>{const n=sel.value;if(!n)return;if(!confirm('Delete basket "'+n+'" on this device?'))return;const t=Object.assign({},src());delete t[n];thSaveThemes(t);toast('Deleted '+n)};
+  $('#thrs').onclick=()=>{if(!confirm('Replace your edited baskets with the default list?'))return;try{localStorage.removeItem('usrs_themes')}catch(e){}CT=null;THM=D.themes;THR.cache=null;RENDER.thr();toast('Default baskets restored')}}
+/* ---- Theme Event Tracker ---- */
+const TH_K=[1,3,5,10,20,60];
+function thEvList(){const hide=new Set(LS.get('th_ev_hide',[]));return (D16.seed||[]).filter(e=>!hide.has(e.id)).map(e=>Object.assign({seed:1},e)).concat(LS.get('th_ev',[]))}
+async function thEvCalc(ev){const dates=typeof pfDates==='function'?await pfDates():await fetch('px/_d.json').then(r=>r.json()).catch(()=>[]);if(!dates||!dates.length)return null;
+  let b=-1;for(let j=0;j<dates.length;j++)if(dates[j]<ev.date)b=j;if(b<0)return {err:'Event date is before the stored price history.'};const last=dates.length-1;
+  const rows=[];for(const t of ev.tickers){const px=typeof pfPx==='function'?await pfPx(t):await fetch('px/'+t+'.json').then(r=>r.ok?r.json():null).catch(()=>null);
+    if(!px||!px.c||px.c[b]==null){rows.push({t,na:1});continue}const c=px.c,base=c[b],R={};for(const k of TH_K){const j=b+k;R[k]=j<=last&&c[j]!=null?c[j]/base-1:null}
+    let pk=base,dd=0;const end=Math.min(last,b+60);for(let j=b+1;j<=end;j++){if(c[j]==null)continue;pk=Math.max(pk,c[j]);dd=Math.min(dd,c[j]/pk-1)}rows.push({t,base,R,dd,n:end-b})}
+  const avg={};for(const k of TH_K)avg[k]=thAvg(rows.filter(r=>!r.na).map(r=>r.R[k]));return {b,baseDate:dates[b],last:dates[last],el:last-b,rows,avg,dd:thAvg(rows.filter(r=>!r.na&&r.n>0).map(r=>r.dd))}}
+async function thEvents(x){const L=thEvList();const names=thBaskets().map(b=>b.name);
+  let h=`<p class="thf">Record a catalyst and follow the related stocks. <b>Base</b> = regular close of the last session <i>before</i> the event date; <b>D<i>k</i></b> = close of the <i>k</i>-th session counting the event date as session 1. <b>Max DD</b> = largest fall from a running high of daily closes, from the base through D60 (or through today if D60 has not happened yet). Results are stored nowhere but this device.</p>
+  <details class="thc" style="cursor:default"><summary><b>+ Add event</b></summary><div style="display:grid;gap:6px;margin-top:8px"><input id="tev-d" type="date"><input id="tev-t" placeholder="Headline"><input id="tev-u" placeholder="Source link (https://…)">
+  <select id="tev-th"><option value="">Theme (fills tickers)</option>${names.map(n=>`<option>${thE(n)}</option>`).join('')}</select><input id="tev-k" placeholder="Tickers, comma separated" autocapitalize="characters"><button class="chip" id="tev-s">Save event</button></div></details>`;
+  if(!L.length){x.innerHTML=h+'<p class="mut">No events yet.</p>';thWireEv();return}
+  const out=[];for(const ev of L.slice().sort((a,b)=>b.date.localeCompare(a.date))){const r=await thEvCalc(ev);
+   const cell=v=>v==null?'<td class="mut">Pending</td>':`<td class="${pc(v)}">${thP(v)}</td>`;
+   out.push(`<div class="thc" style="cursor:default"><div class="mut" style="font-size:11px">${thE(ev.date)}${ev.theme?' · '+thE(ev.theme):''}${ev.seed?' · case study':''}</div><b>${thE(ev.title)}</b>
+    <div style="font-size:12px;margin:3px 0">${[ev.url,ev.url2].filter(Boolean).map((u,k)=>`<a href="${thE(u)}" target="_blank" rel="noopener">Source ${k+1}</a>`).join(' · ')}</div>${ev.note?`<p class="thf">${thE(ev.note)}</p>`:''}
+    ${!r?'<p class="mut">Prices not available.</p>':r.err?`<p class="mut">${thE(r.err)}</p>`:`<p class="thf">Base close ${r.baseDate} · prices to ${r.last} · ${r.el} session(s) elapsed.</p><div class="tw"><table class="thh"><tr><th></th>${TH_K.map(k=>`<th>D${k}</th>`).join('')}<th>Max DD</th></tr>
+     <tr><td><b>Average</b></td>${TH_K.map(k=>cell(r.avg[k])).join('')}<td class="dn">${r.dd==null||!r.el?'Pending':thP(r.dd)}</td></tr>
+     ${r.rows.map(q=>q.na?`<tr><td>${thE(q.t)}</td><td colspan="${TH_K.length+1}" class="mut">N/A — no stored price on the base date</td></tr>`:`<tr><td>${thE(q.t)}</td>${TH_K.map(k=>cell(q.R[k])).join('')}<td class="dn">${q.n?thP(q.dd):'Pending'}</td></tr>`).join('')}</table></div>`}
+    <div class="row" style="gap:6px;margin-top:6px"><button class="chip" data-tks="${ev.tickers.join(',')}" data-act="fv">Finviz charts</button><button class="chip" data-tevx="${thE(ev.id)}">${ev.seed?'Hide':'Delete'}</button></div></div>`)}
+  x.innerHTML=h+out.join('');thWireEv()}
+function thWireEv(){const th=$('#tev-th');if(th)th.onchange=()=>{const b=thBaskets().find(b=>b.name===th.value);if(b)$('#tev-k').value=b.tk.join(', ')};
+  const s=$('#tev-s');if(s)s.onclick=()=>{const d=$('#tev-d').value,t=$('#tev-t').value.trim(),u=$('#tev-u').value.trim(),k=[...new Set($('#tev-k').value.toUpperCase().split(/[\s,]+/).filter(Boolean))];
+    if(!d||!t||!k.length)return toast('Date, headline and tickers needed');if(u&&!/^https?:\/\//i.test(u))return toast('Link must start with http');
+    const L=LS.get('th_ev',[]);L.push({id:'u'+Date.now(),date:d,title:t,url:u,theme:th.value||'',tickers:k});LS.set('th_ev',L);toast('Event saved');RENDER.thr()};
+  document.querySelectorAll('[data-tevx]').forEach(b=>b.onclick=()=>{const id=b.dataset.tevx;if((D16.seed||[]).some(e=>e.id===id)){const h=LS.get('th_ev_hide',[]);h.push(id);LS.set('th_ev_hide',h)}else{if(!confirm('Delete this event?'))return;LS.set('th_ev',LS.get('th_ev',[]).filter(e=>e.id!==id))}RENDER.thr()})}
+"""
