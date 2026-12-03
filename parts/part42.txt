@@ -1,0 +1,485 @@
+# ================================================================== v18: Theme Taxonomy (Phase 1)
+# Deep theme taxonomy (ecosystem > theme > sub > micro) read from taxonomy.json in the repository, so themes can be
+# added, edited, split or merged without touching the code. GICS sectors / sub-industries are added automatically
+# as a second set so every industry is covered. For every node: Theme Strength Score 0-100 from medians and
+# breadth (one runaway stock cannot carry a theme), member count and a confidence level. Daily node scores and
+# the membership used that day are stored in research/taxonomy/ for the Phase 2 history (no look-ahead: each day
+# keeps the taxonomy version it was computed with).
+import hashlib as _v18_hashlib
+import re
+
+V18_JS = r"""
+/* ================= v18: Theme Explorer (Phase 1: taxonomy, strength ranking, heatmap, siblings) =================
+   Data: th/tax.json (nodes, scores, per-stock inputs) and th/tc.json (64 daily closes, curated tickers), both from the
+   last regular-session close. Theme Strength Score = 25% momentum + 20% RS + 25% breadth + 15% highs/breakouts + 15% volume,
+   built from medians and member shares so one runaway stock cannot carry a theme. Heuristic, not backtested.
+   Relevance grades: U = Unverified until a reason and a source are recorded in taxonomy.json. */
+var TX={j:null,ld:null,tc:null,tcld:null,sel:null,set:LS.get('tx_set','cur'),lv:LS.get('tx_lv','theme'),
+  hp:LS.get('tx_hp','5D'),hm:LS.get('tx_hm','med'),hs:LS.get('tx_hs','cur'),hl:LS.get('tx_hl','theme'),cp:21,q:'',srt:'rs',back:[]};
+const TXL={ecosystem:'Ecosystem',theme:'Theme',sub:'Sub-theme',micro:'Micro-theme'};
+const TXLV=['ecosystem','theme','sub','micro'];
+const TXC={High:'#34c27a',Medium:'#e0a43a',Low:'#e5534b',Insufficient:'#8a8f98'};
+const TXSC={'1D':.03,'3D':.05,'5D':.07,'10D':.1,'1M':.15,'3M':.3,'6M':.5,'YTD':.6};
+async function txLoad(){if(TX.j)return TX.j;if(!TX.ld)TX.ld=fetch('th/tax.json',{cache:'no-cache'}).then(r=>r.ok?r.json():null).catch(()=>null)
+  .then(j=>{if(!j)return null;j.by={};for(const n of j.nodes)j.by[n.id]=n;j.of={};for(const n of j.nodes)for(const t of n.m)(j.of[t]=j.of[t]||[]).push(n.id);TX.j=j;return j});return TX.ld}
+async function txLoadTC(){if(TX.tc)return TX.tc;if(!TX.tcld)TX.tcld=fetch('th/tc.json',{cache:'no-cache'}).then(r=>r.ok?r.json():null).catch(()=>null).then(j=>TX.tc=j);return TX.tcld}
+const txPi=p=>TX.j.per.indexOf(p);
+const txLvB=l=>`<span style="border:1px solid var(--line);border-radius:999px;padding:0 7px;font-size:10px;color:var(--mut)">${TXL[l]||l}</span>`;
+const txConf=c=>`<span style="color:${TXC[c]};font-size:11px">● ${c==='Insufficient'?'Insufficient data':c+' confidence'}</span>`;
+const txSc=n=>n.s==null?'<b class="mut">N/A</b>':`<b style="font-size:20px">${n.s}</b><span class="mut">/100</span>`;
+function txRole(x){if(!x||x.rs==null)return ['–','#8a8f98'];const a50=x.f[2]==='1',b50=x.f[2]==='0';
+  if(x.rs>=85&&a50&&x.pfh!=null&&x.pfh>=-15)return ['Leader','#34c27a'];
+  if(x.rs>=70&&(x.drs||0)>=15&&a50)return ['Emerging Leader','#5b9cf0'];
+  if(b50||x.rs<50)return ['Laggard','#e5534b'];return ['Follower','#e0a43a']}
+function txRel(t,id){const J=TX.j,r=J.rel||{};let n=J.by[id];while(n){const g=r[t+'|'+n.id];if(g)return g;n=n.p?J.by[n.p]:null}return {g:'U'}}
+function txOpen(id){if(TX.sel&&TX.sel!==id)TX.back.push(TX.sel);TX.sel=id;openPg('tx')}
+function txFind(q){const J=TX.j;q=(q||'').toUpperCase().trim();if(!q)return '';const ids=J.of[q];
+  if(!ids)return `<p class="mut">${thE(q)} is not in any theme yet. You can add it in taxonomy.json.</p>`;
+  const L=ids.map(i=>J.by[i]).sort((a,b)=>(a.set===b.set?0:a.set==='cur'?-1:1)||TXLV.indexOf(b.lv)-TXLV.indexOf(a.lv));
+  return `<div class="tr-m">${thE(q)} is in ${L.length} node${L.length>1?'s':''} · tap to see its siblings</div>`+L.map(n=>txRow(n)).join('')}
+function txPath(n){const J=TX.j,a=[];let p=n.p?J.by[n.p]:null;while(p){a.unshift(p);p=p.p?J.by[p.p]:null}return a}
+function txRow(n,o={}){const a=n.a,pi=txPi(o.per||'5D');const r=a?a.med[pi]:null,path=txPath(n).map(p=>p.name).join(' › ');
+  return `<div class="thc" data-tx="${thE(n.id)}" style="padding:8px 10px;margin:6px 0"><div style="display:flex;justify-content:space-between;gap:8px;align-items:center"><div style="min-width:0">
+   ${o.i?`<b>${o.i}.</b> `:''}<b>${thE(n.name)}</b> ${txLvB(n.lv)}${a&&a.conc?' <span title="mean far above median" style="color:#e0a43a;font-size:11px">⚠ 1–2 stocks drive the average</span>':''}
+   ${path?`<div class="mut" style="font-size:10px">${thE(path)}</div>`:''}
+   <div class="mut" style="font-size:11px">${n.nd}/${n.m.length} stocks · ${o.per||'5D'} median <span class="${r>0?'up':r<0?'dn':''}">${thP(r)}</span>${a?` · ${Math.round(a.p50*100)}% &gt;SMA50`:''} · ${txConf(n.conf)}</div></div>
+   <div style="text-align:right;white-space:nowrap">${txSc(n)}${n.rk?`<div class="mut" style="font-size:10px">#${n.rk} of ${n.of}</div>`:''}</div></div>
+   ${n.s!=null?`<div class="thb" style="margin-top:5px"><i style="width:${n.s}%"></i></div>`:''}</div>`}
+const txWire=root=>root.querySelectorAll('[data-tx]').forEach(e=>e.onclick=()=>txOpen(e.dataset.tx));
+function txTop(set,lv,k){return TX.j.nodes.filter(n=>n.set===set&&n.lv===lv&&n.s!=null).sort((a,b)=>b.s-a.s).slice(0,k)}
+function txUpd(){const J=TX.j;return `<div class="tr-m">Close ${thE(J.asof)}${J.built_ny?' · built '+thE(J.built_ny)+' New York':''} · taxonomy ${thE(J.ver||'?')}</div>`}
+
+/* ---------- Home dashboard card ---------- */
+async function txHome(){const box=$('#txhome');if(!box)return;const J=await txLoad();
+  if(!J){box.innerHTML='<h2 style="margin:0">🧬 Theme Dashboard</h2><div class="tr-m">Data unavailable (th/tax.json could not be loaded).</div>';return}
+  const lv=TX.lv,top=txTop('cur',lv,5);
+  const lead=[];for(const n of txTop('cur','theme',5))for(const t of n.m){const x=J.tk[t];if(x&&txRole(x)[0]==='Leader'&&!lead.find(l=>l[0]===t))lead.push([t,x,n])}
+  lead.sort((a,b)=>b[1].rs-a[1].rs);
+  const disc=typeof D16!=='undefined'&&D16.disc?(D16.disc.groups||[]).filter(g=>g.new).length:0;
+  box.innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><h2 style="margin:0">🧬 Theme Dashboard</h2><button class="chip" id="txhr">Ranking →</button></div>
+   ${txUpd()}<div class="tr-m">Strongest by Theme Strength Score (heuristic, not backtested) · tap to drill down</div>
+   <div class="seg" style="margin:8px 0">${TXLV.map(l=>`<button data-lv="${l}" class="${l===lv?'on':''}">${TXL[l].replace('-theme','')}</button>`).join('')}</div>
+   ${top.map((n,i)=>txRow(n,{i:i+1})).join('')||'<p class="mut">No node at this level has enough data (≥3 stocks).</p>'}
+   <div class="row" style="margin-top:8px"><button class="chip" id="txhh">🗺 Heatmap</button><button class="chip" id="txhs">🔎 Find siblings</button>${disc?`<button class="chip" id="txhd">🆕 ${disc} newly discovered</button>`:''}</div>
+   ${lead.length?`<h3 style="font-size:14px;margin:12px 0 4px">👑 Theme leaders</h3><div class="tr-m">Leader = RS ≥ 85, above SMA50, within 15% of the 52-week high, in a top-5 theme</div>
+   <div class="row" style="flex-wrap:wrap">${lead.slice(0,8).map(([t,x,n])=>`<button class="chip" data-tx="${thE(n.id)}">${thE(t)} <span class="mut">RS ${x.rs} · ${thE(n.name)}</span></button>`).join('')}</div>`:''}`;
+  box.querySelectorAll('[data-lv]').forEach(b=>b.onclick=()=>{TX.lv=b.dataset.lv;LS.set('tx_lv',TX.lv);txHome()});txWire(box);
+  $('#txhr').onclick=()=>openPg('txr');$('#txhh').onclick=()=>openPg('txh');$('#txhs').onclick=()=>{TX.q='';openPg('txr');setTimeout(()=>{const i=$('#txq');if(i)i.focus()},50)};
+  const d=$('#txhd');if(d)d.onclick=()=>{THR.sel=null;THR.tab='disc';openPg('thr')}}
+
+/* ---------- Ranking ---------- */
+RENDER.txr=async()=>{const b=$('#txr-body');b.innerHTML='<p class="mut">Loading…</p>';const J=await txLoad();if(!J){b.innerHTML='<p class="dn">Data unavailable.</p>';return}
+  const L=J.nodes.filter(n=>n.set===TX.set&&n.lv===TX.lv).sort((a,c)=>(c.s??-1)-(a.s??-1));
+  b.innerHTML=`${txUpd()}<input id="txq" placeholder="Find siblings: type a ticker (e.g. LAES)" value="${thE(TX.q)}" style="width:100%;margin:8px 0;padding:9px;border-radius:10px;border:1px solid var(--line);background:var(--chip);color:var(--txt)">
+   <div id="txqr"></div>
+   <div class="seg" style="margin:4px 0">${[['cur','Curated themes'],['gics','GICS industries']].map(([k,l])=>`<button data-set="${k}" class="${TX.set===k?'on':''}">${l}</button>`).join('')}</div>
+   <div class="seg" style="margin:4px 0">${TXLV.filter(l=>J.nodes.some(n=>n.set===TX.set&&n.lv===l)).map(l=>`<button data-lv="${l}" class="${TX.lv===l?'on':''}">${TXL[l]}</button>`).join('')}</div>
+   <div class="tr-m">${L.length} nodes · nodes with fewer than 3 stocks with data are listed as N/A at the bottom</div>
+   ${L.map((n,i)=>txRow(n,{i:n.s!=null?i+1:''})).join('')}${txFormula()}`;
+  const q=$('#txq'),qr=$('#txqr');const go=()=>{TX.q=q.value;qr.innerHTML=txFind(q.value);txWire(qr)};q.oninput=go;if(TX.q)go();
+  b.querySelectorAll('[data-set]').forEach(e=>e.onclick=()=>{TX.set=e.dataset.set;LS.set('tx_set',TX.set);if(TX.set==='gics'&&!['ecosystem','theme'].includes(TX.lv))TX.lv='theme';RENDER.txr()});
+  b.querySelectorAll('[data-lv]').forEach(e=>e.onclick=()=>{TX.lv=e.dataset.lv;LS.set('tx_lv',TX.lv);RENDER.txr()});txWire(b.querySelector('#txqr').parentNode)};
+function txFormula(){const w=TX.j.w;return `<details style="margin-top:10px"><summary class="mut">How the Theme Strength Score is calculated</summary><div class="mut" style="font-size:12px;line-height:1.5">
+ Score 0–100 = ${w.mom}% Momentum + ${w.rs}% Relative strength + ${w.br}% Breadth + ${w.hi}% Highs & breakouts + ${w.vol}% Volume. Only stocks with a close on the last session count; a node needs ≥ 3 of them.<br>
+ • <b>Momentum</b>: percentile (vs all nodes) of the member MEDIAN return over 1D, 3D (10% each), 5D, 10D, 1M, 3M (20% each).<br>
+ • <b>Relative strength</b>: 70% median RS rating (1–99, vs the whole universe) + 30% share of members with RS ≥ 80. Median returns vs SPY and QQQ are shown on each node for reference.<br>
+ • <b>Breadth</b>: average of the shares above MA10, MA20, SMA50, SMA200 and the share that rose on the day.<br>
+ • <b>Highs & breakouts</b>: average of (share at a 20-day closing high), (2 × share at a 52-week closing high, max 1), (2 × share with a breakout today or an EP in the last 5 sessions, max 1).<br>
+ • <b>Volume</b>: percentile of the median relative volume (day volume ÷ 50-day average).<br>
+ Medians and shares are used so that one runaway stock cannot lift a whole theme; "⚠ 1–2 stocks drive the average" appears when the mean 5D return is more than 5 points above the median.
+ Confidence by stocks with data: 3–4 Low, 5–9 Medium, ≥ 10 High. The weights are a starting point and have NOT been backtested. Ranks are within the same level and set.</div></details>`}
+
+/* ---------- Heatmap ---------- */
+function txAgg(n,pi,meth){const J=TX.j,xs=n.m.map(t=>[t,J.tk[t]]).filter(([t,x])=>x&&x.r[pi]!=null);if(!xs.length)return {v:null,n:0,cov:0};
+  if(meth==='cap'){const w=xs.filter(([t,x])=>x.mc!=null&&x.mc>0);if(!w.length)return {v:null,n:xs.length,cov:0};const s=w.reduce((p,[t,x])=>p+x.mc,0);
+    return {v:w.reduce((p,[t,x])=>p+x.r[pi]*x.mc,0)/s,n:xs.length,cov:w.length}}
+  const r=xs.map(([t,x])=>x.r[pi]);return {v:meth==='avg'?thAvg(r):thMed(r),n:xs.length,cov:xs.length}}
+RENDER.txh=async()=>{const b=$('#txh-body');b.innerHTML='<p class="mut">Loading…</p>';const J=await txLoad();if(!J){b.innerHTML='<p class="dn">Data unavailable.</p>';return}
+  const pi=txPi(TX.hp),sc=TXSC[TX.hp]||.1;
+  const L=J.nodes.filter(n=>n.set===TX.hs&&n.lv===TX.hl).map(n=>[n,txAgg(n,pi,TX.hm)]).filter(([n,a])=>a.n>0).sort((a,c)=>(c[1].v??-9)-(a[1].v??-9));
+  const seg=(k,arr,cur)=>`<div class="seg" style="margin:3px 0;flex-wrap:wrap">${arr.map(([v,l])=>`<button data-${k}="${v}" class="${cur===v?'on':''}">${l}</button>`).join('')}</div>`;
+  const cov=TX.hm==='cap'?L.reduce((p,[n,a])=>p+a.cov,0)+'/'+L.reduce((p,[n,a])=>p+a.n,0):'';
+  b.innerHTML=`${txUpd()}${seg('hs',[['cur','Curated'],['gics','GICS']],TX.hs)}${seg('hl',TXLV.filter(l=>J.nodes.some(n=>n.set===TX.hs&&n.lv===l)).map(l=>[l,TXL[l]]),TX.hl)}
+   ${seg('hp',J.per.map(p=>[p,p]),TX.hp)}${seg('hm',[['med','Median'],['avg','Equal-weight'],['cap','Market-cap']],TX.hm)}
+   <div class="tr-m">${TX.hm==='med'?'Median member return (default: not distorted by one big mover)':TX.hm==='avg'?'Equal-weight average return':'Weighted by CURRENT market cap (Yahoo); stocks without a market cap are left out · coverage '+cov}. Tile size = stocks with data. Tap a tile.</div>
+   <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:8px">${L.map(([n,a])=>{const w=Math.max(84,Math.min(220,50+Math.sqrt(a.n)*30));
+     return `<div data-tx="${thE(n.id)}" style="cursor:pointer;flex:1 1 ${w}px;min-height:${Math.round(w*.55)}px;background:${a.v==null?'#1c2027':thHeatC(a.v,sc)};border-radius:8px;padding:6px;font-size:11px;line-height:1.25">
+      <b>${thE(n.name)}</b><div style="font-size:14px;font-weight:700">${a.v==null?'N/A':thP(a.v)}</div><span class="mut">${a.n} stk${n.s!=null?' · score '+n.s:''}</span></div>`}).join('')}</div>
+   <div class="tr-m" style="margin-top:6px">Returns use regular-session closes only (pre-market and after-hours excluded). YTD = from the last close of the previous year.</div>`;
+  for(const k of ['hs','hl','hp','hm'])b.querySelectorAll(`[data-${k}]`).forEach(e=>e.onclick=()=>{TX[k]=e.dataset[k];LS.set('tx_'+k,TX[k]);
+    if(k==='hs'&&TX.hs==='gics'&&!['ecosystem','theme'].includes(TX.hl))TX.hl='theme';RENDER.txh()});txWire(b)};
+
+/* ---------- Node page (drill-down + siblings) ---------- */
+function txBar(l,v){return `<div style="display:flex;align-items:center;gap:6px;font-size:11px;margin:2px 0"><span style="width:110px" class="mut">${l}</span><div class="thb" style="flex:1"><i style="width:${Math.max(0,Math.min(100,v||0))}%"></i></div><span style="width:30px;text-align:right">${v==null?'–':Math.round(v)}</span></div>`}
+async function txChart(n){const el2=$('#txch');if(!el2)return;const C=await txLoadTC();if(!C){el2.innerHTML='<p class="mut">Chart data unavailable.</p>';return}
+  const J=TX.j,k=TX.cp,L=C.d.length,i0=Math.max(0,L-1-k);
+  const mem=n.m.filter(t=>C.c[t]&&J.tk[t]).sort((a,b)=>(J.tk[b].rs||0)-(J.tk[a].rs||0)).slice(0,8);
+  if(!mem.length){el2.innerHTML='<p class="mut">Chart available for curated themes only.</p>';return}
+  const cols=['#34c27a','#5b9cf0','#f0a030','#e5534b','#c678dd','#56b6c2','#d19a66','#e6e6e6'];
+  const reb=t=>{const s=C.c[t].slice(i0),b=s.find(x=>x!=null);return s.map(x=>x==null||b==null?null:x/b*100)};
+  const ser=mem.map((t,q)=>({v:reb(t),c:cols[q],n:t}));if(C.c.SPY)ser.push({v:reb('SPY'),c:'#666',n:'SPY'});
+  el2.innerHTML=`<div class="seg" style="margin:4px 0">${[[21,'1M'],[63,'3M']].map(([v,l])=>`<button data-cp="${v}" class="${k===v?'on':''}">${l}</button>`).join('')}</div>
+   ${thLine(ser,{ref:100,f:v=>v.toFixed(0),w:340,h:170})}<div class="tr-m">Start = 100 on ${thE(C.d[i0])}. Up to 8 members by RS, plus SPY (grey).</div>`;
+  el2.querySelectorAll('[data-cp]').forEach(e=>e.onclick=()=>{TX.cp=+e.dataset.cp;txChart(n)})}
+RENDER.tx=async()=>{const b=$('#tx-body');b.innerHTML='<p class="mut">Loading…</p>';const J=await txLoad();if(!J){b.innerHTML='<p class="dn">Data unavailable.</p>';return}
+  const n=J.by[TX.sel];if(!n){b.innerHTML='<p class="mut">Pick a theme from the dashboard or the ranking.</p>';return}
+  const a=n.a,per=J.per,path=txPath(n),pc=v=>v>0?'up':v<0?'dn':'';
+  const kids=n.kids.map(i=>J.by[i]).sort((x,y)=>(y.s??-1)-(x.s??-1));
+  const mem=n.m.map(t=>[t,J.tk[t]]);const S=TX.srt,key={rs:x=>x.rs??-1,r1:x=>x.r[0]??-9,r5:x=>x.r[2]??-9,r21:x=>x.r[4]??-9,r63:x=>x.r[5]??-9,fm:x=>x.fm??-1,dv:x=>x.dv??-1};
+  mem.sort((p,q)=>!p[1]?1:!q[1]?-1:key[S](q[1])-key[S](p[1]));
+  const first=mem.filter(([t,x])=>x&&x.fm!=null).sort((p,q)=>q[1].fm-p[1].fm);
+  const f=(v,d=1)=>v==null?'<span class="mut">N/A</span>':(+v).toFixed(d);
+  b.innerHTML=`<div class="tr-m"><a href="#" id="txbk">← back</a> · ${path.map(p=>`<a href="#" data-tx="${thE(p.id)}">${thE(p.name)}</a>`).join(' › ')}</div>
+   <h2 style="margin:6px 0 2px">${thE(n.name)} ${txLvB(n.lv)}</h2><div class="tr-m">${n.set==='gics'?'GICS (Wikipedia S&P lists)':'Curated theme'}${n.desc?' · '+thE(n.desc):''}</div>${txUpd()}
+   <div style="display:flex;justify-content:space-between;align-items:center;margin:8px 0"><div>${txSc(n)} ${n.rk?`<span class="mut">#${n.rk} of ${n.of} ${TXL[n.lv].toLowerCase()}s</span>`:''}<div>${txConf(n.conf)} · ${n.nd}/${n.m.length} stocks with data</div></div></div>
+   ${n.comp?[['mom','Momentum'],['rs','Relative strength'],['br','Breadth'],['hi','Highs & breakouts'],['vol','Volume']].map(([k,l])=>txBar(l+' ('+J.w[k]+'%)',n.comp[k])).join(''):'<p class="mut">Score not calculated: fewer than 3 stocks with data (Insufficient data).</p>'}
+   ${a&&a.conc?'<p style="color:#e0a43a;font-size:12px">⚠ The mean 5D return is more than 5 points above the median: one or two stocks drive the average.</p>':''}
+   ${a?`<div style="overflow-x:auto"><table style="margin-top:8px"><tr><th></th>${per.map(p=>`<th>${p}</th>`).join('')}</tr>
+    <tr><td class="mut">Median</td>${a.med.map(v=>`<td class="${pc(v)}">${thP(v)}</td>`).join('')}</tr>
+    <tr><td class="mut">Equal-wt</td>${a.avg.map(v=>`<td class="${pc(v)}">${thP(v)}</td>`).join('')}</tr>
+    <tr><td class="mut">SPY</td>${per.map((p,j)=>`<td>${thP((J.bench.SPY||[])[j])}</td>`).join('')}</tr><tr><td class="mut">QQQ</td>${per.map((p,j)=>`<td>${thP((J.bench.QQQ||[])[j])}</td>`).join('')}</tr></table></div>
+   <div class="tr-m">Median vs SPY: 1M ${thP(a.vsSPY1m)} · 3M ${thP(a.vsSPY3m)} · vs QQQ: 1M ${thP(a.vsQQQ1m)} · 3M ${thP(a.vsQQQ3m)}</div>
+   <div style="margin-top:6px">${txBar('Above MA10',a.p10*100)}${txBar('Above MA20',a.p20*100)}${txBar('Above SMA50',a.p50*100)}${txBar('Above SMA200',a.p200*100)}</div>
+   <div class="tr-m">Up ${a.adv} / down ${a.dec} today · 20D high ${a.h20} · 52W high ${a.h52} · breakout today ${a.bo} · EP ≤5 sessions ${a.ep5} · holding a breakout ${a.ft} · median RS ${f(a.rs,0)} · median RVOL ${f(a.rv,2)}× · $vol (20D avg, sum) $${f(a.dv,0)}M</div>`:''}
+   ${n.miss.length?`<div class="tr-m" style="color:#e0a43a">Data unavailable: ${n.miss.map(thE).join(', ')}</div>`:''}
+   ${kids.length?`<h3 style="font-size:15px;margin:14px 0 4px">${kids[0]?TXL[kids[0].lv]+'s':''}</h3>${kids.map((k,i)=>txRow(k)).join('')}`:''}
+   <h3 style="font-size:15px;margin:14px 0 4px">Stocks & siblings (${mem.length})</h3>
+   ${first.length?`<div class="tr-m">Who moved first (first 20-day closing high in the last 20 sessions): ${first.slice(0,8).map(([t,x])=>`${thE(t)} ${x.fm}d ago`).join(' → ')}</div>`:''}
+   <div id="txch"><p class="mut">Loading chart…</p></div>
+   <div class="row" style="margin:6px 0">${[['rs','RS'],['r1','1D'],['r5','5D'],['r21','1M'],['r63','3M'],['fm','Moved first'],['dv','$Vol']].map(([k,l])=>`<button class="chip${S===k?' on':''}" data-srt="${k}">${l}</button>`).join('')}</div>
+   <div style="overflow-x:auto"><table><tr><th>Stock</th><th>Role</th><th>Rel.</th><th>RS</th><th>1D</th><th>5D</th><th>1M</th><th>3M</th><th>ADR%</th><th>RVOL</th><th>$Vol M</th><th>MCap B</th><th>Float M</th><th>Rev g%</th><th>EPS g%</th><th>Setup</th><th>Catalyst</th></tr>
+   ${mem.map(([t,x])=>{if(!x)return `<tr><td><b>${thE(t)}</b></td><td colspan="16" class="mut">Data unavailable</td></tr>`;const [ro,rc]=txRole(x),rl=txRel(t,n.id);
+     return `<tr><td><a href="https://finviz.com/quote.ashx?t=${encodeURIComponent(t)}" target="_blank"><b>${thE(t)}</b></a><div class="mut" style="font-size:10px;max-width:110px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${thE(x.n)}</div></td>
+      <td style="color:${rc};white-space:nowrap">${ro}</td><td title="${thE((rl.why||'Unverified: no evidence recorded yet')+(rl.src?' · '+rl.src:''))}">${thE(rl.g)}</td>
+      <td>${x.rs??'–'}${x.drs?`<span class="mut" style="font-size:10px"> ${x.drs>0?'+':''}${x.drs}</span>`:''}</td>
+      ${[0,2,4,5].map(j=>`<td class="${pc(x.r[j])}">${thP(x.r[j])}</td>`).join('')}<td>${f(x.adr)}</td><td>${f(x.rv,2)}</td><td>${f(x.dv,0)}</td><td>${f(x.mc)}</td><td>${f(x.fl,0)}</td><td>${f(x.rg,0)}</td><td>${f(x.eg,0)}</td>
+      <td style="white-space:nowrap">${[x.st,...x.tg,x.ep!=null&&x.ep<=10?`EP ${x.ep}d ago${x.eps?' ('+thE(x.eps)+')':''}`:''].filter(Boolean).map(thE).join(' · ')||'–'}</td><td style="white-space:nowrap">${thE(x.cat||'')}${x.nxe?` <span class="mut">earn ${thE(x.nxe)}</span>`:''}</td></tr>`}).join('')}</table></div>
+   <details style="margin-top:8px"><summary class="mut">Roles and relevance</summary><div class="mut" style="font-size:12px;line-height:1.5">
+    Roles are price-based labels from the last close, not forecasts: <b>Leader</b> RS ≥ 85, above SMA50, within 15% of the 52-week high · <b>Emerging Leader</b> RS ≥ 70, RS up ≥ 15 in 20 sessions, above SMA50 · <b>Laggard</b> below SMA50 or RS &lt; 50 · <b>Follower</b> the rest.
+    A stock that has not moved yet will not necessarily follow the leader.<br>Relevance (Rel.): ${Object.entries(J.scale||{}).map(([k,v])=>`<b>${k}</b> ${thE(v)}`).join(' · ')}. Every membership is U until a reason and a source are recorded. Relevance is kept separate from RS and setup.
+    ADR = 20-day average daily range · RVOL = day volume ÷ 50-day average · Rev/EPS g = latest reported quarter vs the same quarter a year earlier (Yahoo) · MCap/Float from Yahoo.</div></details>`;
+  txWire(b);b.querySelectorAll('[data-srt]').forEach(e=>e.onclick=()=>{TX.srt=e.dataset.srt;RENDER.tx()});
+  $('#txbk').onclick=ev=>{ev.preventDefault();const p=TX.back.pop();if(p){TX.sel=p;RENDER.tx()}else openPg('txr')};txChart(n)};
+
+(function(){try{const g=document.querySelector('#pg-more .mgrid');if(g){const mk=(id,t,s)=>{const x=el('button',{className:'mbtn'},t+'<small>'+s+'</small>');x.style.borderColor='#5b9cf0';x.onclick=()=>openPg(id);return x};
+  g.prepend(mk('txh','Theme Heatmap','1D to YTD · median, equal-weight or market cap'));g.prepend(mk('txr','Theme Ranking','ecosystem › theme › sub › micro · find siblings'))}
+  page('txr','Theme Ranking');page('txh','Theme Heatmap');page('tx','Theme');
+  const box=el('div',{className:'card',id:'txhome'});box.style.padding='12px';box.innerHTML='<h2 style="margin:0">🧬 Theme Dashboard</h2><div class="tr-m">Loading…</div>';
+  const home=$('#pg-home');const first=home&&(home.querySelector('#thhome')||home.querySelector('#trbox'));if(first)first.before(box);else if(home)home.prepend(box);
+  setTimeout(txHome,200)}catch(e){console.error('Theme Explorer',e)}})();
+"""
+
+TAX_PATH = os.environ.get("TAX_PATH", "taxonomy.json")
+TAX_SNAP_DIR = os.path.join("research", "taxonomy")
+TAX_PER = [("1D", 1), ("3D", 3), ("5D", 5), ("10D", 10), ("1M", 21), ("3M", 63), ("6M", 126), ("YTD", None)]
+TAX_W = {"mom": 25, "rs": 20, "br": 25, "hi": 15, "vol": 15}
+
+
+def _tax_load():
+    try:
+        raw = open(TAX_PATH, "rb").read()
+        d = json.loads(raw.decode("utf-8"))
+    except Exception as e:
+        print("v18 taxonomy not loaded:", repr(e))
+        return None
+    ids, nodes = set(), []
+    for n in d.get("nodes", []):
+        nid = str(n.get("id", "")).strip()
+        if not nid or nid in ids:
+            print("v18 taxonomy: skipped node with empty/duplicate id", nid)
+            continue
+        ids.add(nid)
+        n["members"] = [str(t).upper().strip().replace(".", "-") for t in n.get("members", []) if str(t).strip()]
+        nodes.append(n)
+    for n in nodes:
+        if n.get("parent") and n["parent"] not in ids:
+            print("v18 taxonomy: parent not found, node moved to top level:", n["id"])
+            n.pop("parent")
+    d["nodes"] = nodes
+    d["_hash"] = _v18_hashlib.sha1(raw).hexdigest()[:10]
+    return d
+
+
+TAX = _tax_load()
+TAX_TICKERS = sorted({t for n in (TAX or {}).get("nodes", []) for t in n["members"]})
+
+_v18_load_universe = load_universe
+
+
+def load_universe(sp500_only=False):
+    """Taxonomy members outside the S&P 1500 are added like the existing theme-only tickers."""
+    u = _v18_load_universe(sp500_only)
+    try:
+        have = set(u.ticker) | {t for m in THEMES.values() for t in m}
+        extra = [t for t in TAX_TICKERS if t not in have]
+        if extra:
+            names = (TAX or {}).get("names", {})
+            add = pd.DataFrame({"ticker": extra, "name": [names.get(t, t) for t in extra], "sector": "Other",
+                                "industry": np.nan, "index": "Theme only"})
+            u = pd.concat([u, add], ignore_index=True)
+            print(f"v18 taxonomy: {len(extra)} tickers added outside the S&P 1500")
+    except Exception as e:
+        print("v18 universe extension skipped:", repr(e))
+    return u
+
+
+def _tax_nodes(u):
+    """Curated nodes + GICS nodes, with full member lists (own members + all descendants)."""
+    nodes = []
+    for n in (TAX or {}).get("nodes", []):
+        nodes.append({"id": n["id"], "name": n["name"], "level": n.get("level", "theme"), "parent": n.get("parent"),
+                      "desc": n.get("desc", ""), "own": list(n["members"]), "set": "cur"})
+    uu = u[(u["index"] != "Theme only") & u["sector"].notna()]
+    for sec, g in uu.groupby("sector"):
+        sid = "gics/" + re.sub(r"[^a-z0-9]+", "-", str(sec).lower()).strip("-")
+        nodes.append({"id": sid, "name": str(sec), "level": "ecosystem", "parent": None, "desc": "GICS sector",
+                      "own": [], "set": "gics"})
+        for ind, gi in g.groupby("industry"):
+            if not isinstance(ind, str) or not ind:
+                continue
+            nodes.append({"id": sid + "/" + re.sub(r"[^a-z0-9]+", "-", ind.lower()).strip("-"), "name": ind,
+                          "level": "theme", "parent": sid, "desc": "GICS sub-industry", "own": sorted(gi.ticker),
+                          "set": "gics"})
+    by = {n["id"]: n for n in nodes}
+    kids = {}
+    for n in nodes:
+        if n["parent"]:
+            kids.setdefault(n["parent"], []).append(n["id"])
+
+    def allm(i, seen=None):
+        seen = seen or set()
+        if i in seen:
+            return []
+        seen.add(i)
+        out = list(by[i]["own"])
+        for k in kids.get(i, []):
+            out += allm(k, seen)
+        return out
+
+    for n in nodes:
+        n["kids"] = kids.get(n["id"], [])
+        n["m"] = list(dict.fromkeys(allm(n["id"])))
+    return nodes
+
+
+def _tax_stock(df, c, h, l, v):
+    """Per-ticker inputs, all from the last regular-session close."""
+    C = c.astype(float)
+    last = C.index[-1]
+    i = len(C) - 1
+    st = df.set_index("ticker")
+    ytd_base = C[C.index.year < last.year]
+    ytd_base = ytd_base.iloc[-1] if len(ytd_base) else None
+    ma = {k: C.rolling(k).mean().iloc[-1] for k in (10, 20, 50, 200)}
+    hi20 = C.iloc[-20:].max()
+    hi252 = C.rolling(252, min_periods=200).max().iloc[-1]
+    V = v.reindex(columns=C.columns).astype(float)
+    rvol = V.iloc[-1] / V.iloc[-51:-1].mean()
+    dv = (C * V).iloc[-20:].mean() / 1e6
+    # first 20-day closing high within the last 20 sessions (who moved first)
+    h20s = (C >= C.rolling(20).max() * 0.9999).iloc[-20:]
+    out = {}
+    for t in C.columns:
+        p = C[t].iloc[-1]
+        if not (p == p) or not (C[t].iloc[-2] == C[t].iloc[-2]):
+            continue
+        rets = []
+        for _, k in TAX_PER:
+            if k is None:
+                b = ytd_base[t] if ytd_base is not None else np.nan
+            else:
+                b = C[t].iloc[i - k] if i - k >= 0 else np.nan
+            rets.append(round(float(p / b - 1), 4) if b == b and b > 0 else None)
+        s = st.loc[t] if t in st.index else None
+        g = lambda k: (s[k] if s is not None and k in s.index and s[k] == s[k] else None)
+        fl = "".join(["1" if p > ma[k][t] else ("0" if ma[k][t] == ma[k][t] else "-") for k in (10, 20, 50, 200)])
+        fl += "1" if p >= hi20[t] * 0.9999 else "0"
+        fl += "1" if hi252[t] == hi252[t] and p >= hi252[t] * 0.9999 else "0"
+        fm = np.where(h20s[t].values)[0]
+        first = int(19 - fm[0]) if len(fm) else None
+        revg = epsg = None
+        try:
+            rh = _parse_hist(g("rev_hist"))
+            eh = _parse_hist(g("eps_hist"))
+            revg = _yoy(rh, 0) if rh else None
+            epsg = _yoy(eh, 0) if eh else None
+        except Exception:
+            pass
+        lab = {"vcp": "VCP", "htf": "HTF", "bull_flag": "Bull flag", "inside_day": "Inside day",
+               "breakout_today": "Breakout today", "pocket_pivot": "Pocket pivot"}
+        tags = [k for k in lab if g(k) is not None and bool(g(k) == 1)]
+        ep = g("ep_ago")
+        r1 = rets[0]
+        rv = rvol.get(t)
+        num = lambda x, d=2: None if x is None or not (x == x) else round(float(x), d)
+        out[t] = {
+            "n": str(g("name")) if g("name") else t, "r": rets, "rs": num(g("RS"), 0), "drs": num(g("dRS20"), 0),
+            "adr": num(g("adr20")), "rv": num(rv), "dv": num(dv.get(t), 1), "mc": num(g("mcap_B")),
+            "fl": num(g("float_M"), 1), "rg": num(revg, 0), "eg": num(epsg, 0), "cat": str(g("cat")) if g("cat") else None,
+            "pfh": num(g("%_from_52w_high"), 1), "st": str(g("status")) if g("status") else None, "ep": int(ep) if ep is not None else None,
+            "eps": str(g("ep_state")) if g("ep_state") else None, "tg": [lab[k] for k in tags], "f": fl, "fm": first, "up": None if r1 is None else int(r1 > 0),
+            "nxe": str(g("next_earn"))[:10] if g("next_earn") is not None else None,
+            "sec": str(g("sector")) if g("sector") else None,
+        }
+    return out
+
+
+def _tax_pct(vals):
+    """Percentile rank (0-100) of each value among the non-missing values."""
+    a = np.array([np.nan if x is None else x for x in vals], float)
+    ok = ~np.isnan(a)
+    out = [None] * len(a)
+    if ok.sum() < 2:
+        return out
+    srt = np.sort(a[ok])
+    for k in np.where(ok)[0]:
+        lo = np.searchsorted(srt, a[k], "left")
+        hi = np.searchsorted(srt, a[k], "right")
+        out[k] = 100.0 * ((lo + hi) / 2) / (len(srt) - 1) if len(srt) > 1 else 50.0
+        out[k] = min(100.0, out[k])
+    return out
+
+
+def _tax_agg(nodes, S, bench):
+    med = lambda a: float(np.median(a)) if len(a) else None
+    for n in nodes:
+        mem = [S[t] for t in n["m"] if t in S]
+        n["nd"] = len(mem)
+        n["miss"] = [t for t in n["m"] if t not in S]
+        k = len(mem)
+        if not k:
+            n["agg"] = None
+            continue
+        R = [[x["r"][j] for x in mem if x["r"][j] is not None] for j in range(len(TAX_PER))]
+        frac = lambda j: sum(1 for x in mem if x["f"][j] == "1") / max(1, sum(1 for x in mem if x["f"][j] in "01"))
+        a = {
+            "med": [None if not r else round(med(r), 4) for r in R],
+            "avg": [None if not r else round(float(np.mean(r)), 4) for r in R],
+            "adv": sum(1 for x in mem if x["up"] == 1), "dec": sum(1 for x in mem if x["up"] == 0),
+            "p10": round(frac(0), 3), "p20": round(frac(1), 3), "p50": round(frac(2), 3), "p200": round(frac(3), 3),
+            "h20": sum(1 for x in mem if x["f"][4] == "1"), "h52": sum(1 for x in mem if x["f"][5] == "1"),
+            "bo": sum(1 for x in mem if "Breakout today" in x["tg"]),
+            "ep5": sum(1 for x in mem if x["ep"] is not None and x["ep"] <= 5),
+            "ft": sum(1 for x in mem if x["st"] == "Holding"),
+            "rs": med([x["rs"] for x in mem if x["rs"] is not None]),
+            "rs80": round(sum(1 for x in mem if (x["rs"] or 0) >= 80) / k, 3),
+            "rv": med([x["rv"] for x in mem if x["rv"] is not None]),
+            "dv": round(sum(x["dv"] or 0 for x in mem), 1),
+        }
+        for j, key in [(4, "1m"), (5, "3m")]:
+            for b in ("SPY", "QQQ"):
+                br = bench.get(b)
+                a[f"vs{b}{key}"] = (round(a["med"][j] - br[j], 4)
+                                    if a["med"][j] is not None and br and br[j] is not None else None)
+        # one or two runaway stocks: mean 5D return far above the median
+        a["conc"] = bool(k >= 3 and a["avg"][2] is not None and a["med"][2] is not None and a["avg"][2] - a["med"][2] > 0.05)
+        n["agg"] = a
+    elig = [n for n in nodes if n["agg"] and n["nd"] >= 3]
+    P = lambda f: _tax_pct([f(n["agg"]) for n in elig])
+    pm = {j: P(lambda a, j=j: a["med"][j]) for j in range(6)}
+    prv = P(lambda a: a["rv"])
+    wm = [0.1, 0.1, 0.2, 0.2, 0.2, 0.2]
+    for q, n in enumerate(elig):
+        a = n["agg"]
+        mom = sum(wm[j] * (pm[j][q] if pm[j][q] is not None else 50) for j in range(6))
+        rs = 0.7 * (a["rs"] if a["rs"] is not None else 50) + 0.3 * 100 * a["rs80"]
+        br = 100 * float(np.mean([a["p10"], a["p20"], a["p50"], a["p200"], a["adv"] / max(1, a["adv"] + a["dec"])]))
+        k = n["nd"]
+        hi = 100 * float(np.mean([a["h20"] / k, min(1, 2 * a["h52"] / k), min(1, 2 * (a["bo"] + a["ep5"]) / k)]))
+        vol = prv[q] if prv[q] is not None else 50
+        comp = {"mom": round(mom), "rs": round(rs), "br": round(br), "hi": round(hi), "vol": round(vol)}
+        n["score"] = int(round(sum(TAX_W[x] * comp[x] for x in comp) / 100))
+        n["comp"] = comp
+    for n in nodes:
+        k = n["nd"]
+        n["conf"] = "Insufficient" if k < 3 else "Low" if k < 5 else "Medium" if k < 10 else "High"
+    for st in ("cur", "gics"):
+        for lev in ("ecosystem", "theme", "sub", "micro"):
+            grp = sorted([n for n in nodes if n["set"] == st and n["level"] == lev and n.get("score") is not None],
+                         key=lambda n: -n["score"])
+            for r, n in enumerate(grp, 1):
+                n["rk"] = r
+                n["of"] = len(grp)
+
+
+def _tax_build(df, u, c, h, l, v, demo):
+    import time as _t
+    t0 = _t.time()
+    nodes = _tax_nodes(u)
+    want = sorted({t for n in nodes for t in n["m"]} | {"SPY", "QQQ"})
+    cols = [t for t in want if t in c.columns]
+    S = _tax_stock(df, c[cols], h, l, v)
+    bench = {b: S[b]["r"] for b in ("SPY", "QQQ") if b in S}
+    _tax_agg(nodes, S, bench)
+    asof = c.index[-1].strftime("%Y-%m-%d")
+    try:
+        built = _ny_now().strftime("%Y-%m-%d %H:%M")
+    except Exception:
+        built = None
+    cur_tk = sorted({t for n in nodes if n["set"] == "cur" for t in n["m"]} | {"SPY", "QQQ"})
+    used = sorted({t for n in nodes for t in n["m"]} | {"SPY", "QQQ"})
+    J = {"asof": asof, "built_ny": built, "ver": (TAX or {}).get("version"), "hash": (TAX or {}).get("_hash"),
+         "per": [p for p, _ in TAX_PER], "w": TAX_W, "bench": bench,
+         "scale": (TAX or {}).get("relevance_scale", {}), "rel": (TAX or {}).get("relevance", {}),
+         "nodes": [{"id": n["id"], "name": n["name"], "lv": n["level"], "p": n["parent"], "set": n["set"],
+                    "desc": n["desc"], "m": n["m"], "own": n["own"], "kids": n["kids"], "nd": n["nd"], "miss": n["miss"],
+                    "s": n.get("score"), "comp": n.get("comp"), "conf": n["conf"], "rk": n.get("rk"), "of": n.get("of"),
+                    "a": n["agg"]} for n in nodes],
+         "tk": {t: S[t] for t in used if t in S}}
+    os.makedirs(os.path.join(OUT_DIR, "th"), exist_ok=True)
+    with open(os.path.join(OUT_DIR, "th", "tax.json"), "w") as f:
+        json.dump(clean(J), f, separators=(",", ":"))
+    # 64-session closes for the sibling comparison chart (curated taxonomy only)
+    C = c.reindex(columns=[t for t in cur_tk if t in c.columns]).astype(float).iloc[-64:]
+    TC = {"d": [d.strftime("%Y-%m-%d") for d in C.index],
+          "c": {t: [None if not (x == x) else float(f"{x:.5g}") for x in C[t].values] for t in C.columns}}
+    with open(os.path.join(OUT_DIR, "th", "tc.json"), "w") as f:
+        json.dump(TC, f, separators=(",", ":"))
+    if not demo:
+        try:
+            os.makedirs(os.path.join(TAX_SNAP_DIR, "scores"), exist_ok=True)
+            snap = {"date": asof, "built_ny": built, "ver": J["ver"], "hash": J["hash"],
+                    "nodes": {n["id"]: [n.get("score"), n.get("rk"), n["nd"], n["agg"]["med"][2] if n["agg"] else None,
+                                        n["agg"]["med"][4] if n["agg"] else None] for n in nodes},
+                    "members": {n["id"]: n["own"] for n in nodes if n["set"] == "cur" and n["own"]}}
+            with open(os.path.join(TAX_SNAP_DIR, "scores", asof + ".json"), "w") as f:
+                json.dump(clean(snap), f, separators=(",", ":"))
+        except Exception as e:
+            print("v18 snapshot not saved:", repr(e))
+    ncur = sum(1 for n in nodes if n["set"] == "cur")
+    print(f"v18 taxonomy: {ncur} curated + {len(nodes) - ncur} GICS nodes, {len(S)} tickers with data, "
+          f"missing {sorted({t for n in nodes if n['set'] == 'cur' for t in n['miss']})} ({_t.time() - t0:.0f}s)")
+    return {"asof": asof, "ver": J["ver"], "hash": J["hash"], "ncur": ncur, "n": len(nodes),
+            "fsize": os.path.getsize(os.path.join(OUT_DIR, "th", "tax.json"))}
+
+
+_v18_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v18_build(u, o, h, l, c, v, themes, demo)
+    try:
+        if TAX is None:
+            print("v18 Theme Explorer skipped: taxonomy.json missing or invalid")
+            return df, gdf, path
+        D18 = _tax_build(df, u, c, h, l, v, demo)
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "function page(" in html and "#pg-more" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + "var D18=" + json.dumps(clean(D18), separators=(",", ":")) + ";" + V18_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+        else:
+            print("v18 Theme Explorer skipped: page system not present")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("v18 Theme Explorer failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
