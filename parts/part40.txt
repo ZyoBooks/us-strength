@@ -1,0 +1,275 @@
+# ================================================================== v16: Theme Radar
+# New theme baskets, per-stock daily features for the Theme Radar page (th/f.json, loaded only when the page opens),
+# automatic "Potential Emerging Theme" detection, today's pre-market / after-hours snapshot for theme stocks,
+# and the first Theme Event case study. Theme scores are computed in the browser from th/f.json so that
+# baskets the user edits are scored with exactly the same formulas as the default baskets.
+THEMES["Quantum Security"] = ["LAES", "ARQQ", "BTQ", "QNC", "WQEY"]
+THEMES["Quantum Computing"] = ["QNT", "IONQ", "RGTI", "QBTS", "INFQ", "XNDU", "QUBT"]
+THEMES["Cybersecurity"] = ["NTSK", "NET", "PANW", "ZS", "CRWD", "FTNT", "TENB", "RPD", "QLYS", "AKAM", "S"]
+THEMES["Digital Identity"] = ["SAIL", "OKTA", "OSPN", "AUID", "DOCU", "IDN", "MITK", "YOU"]
+THEMES["Fraud Prevention"] = ["RSKD", "FICO", "ACIW", "JKHY", "QTWO", "ALKT"]
+# ETF baskets are scored on the Theme Radar only; they are NOT added to the stock universe,
+# so they never appear in stock scans, RS ranks or market breadth.
+TH_ETF_BASKETS = {"Cybersecurity ETFs": ["BUG", "HACK", "CIBR", "IHAK"]}
+TH_W = 100            # sessions of daily features shipped to the browser
+TH_DIR = os.path.join(OUT_DIR, "th")
+TH_SEED_EVENTS = [{
+    "id": "seed-2026-12-02-pqc", "date": "2026-12-02", "theme": "Quantum Security",
+    "title": "NSA urges faster move to post-quantum cryptography for national security systems; "
+             "eight large tech firms back a joint statement",
+    "url": "https://pomegra.io/news/big-tech-urges-quantum-safe-encryption-arqit-sealsq-jump",
+    "url2": "https://www.benzinga.com/trading-ideas/movers/26/12/63823481/why-is-arqit-quantum-stock-skyrocketing-thursday",
+    "tickers": ["LAES", "ARQQ", "BTQ", "QNC", "WQEY"],
+    "note": "News reports (Benzinga, TipRanks, Admiral Markets, 3 Dec 2026) date the NSA advisory and the joint "
+            "statement to 2 Dec 2026; 3 Dec was the follow-through in pre-market. The NSA's own release was not "
+            "located. Base = close of the session before the event date."}]
+
+_v16_download_prices = download_prices
+
+
+def download_prices(tickers, chunk=250):
+    tickers = list(tickers)
+    add = [e for b in TH_ETF_BASKETS.values() for e in b if e not in tickers]
+    return _v16_download_prices(tickers + add, chunk)
+
+
+def _th_rs_panel(C, uni):
+    """RS rating 1-99 per day, same weighted 3/6/9/12-month formula as the app.
+    Every column is ranked against the stock universe only (ETFs get a rating without changing anyone else's)."""
+    ws = 0.4 * (C / C.shift(63) - 1) + 0.2 * (C / C.shift(126) - 1) + 0.2 * (C / C.shift(189) - 1) + 0.2 * (C / C.shift(252) - 1)
+    ws = ws.iloc[-TH_W:]
+    cols = [t for t in uni if t in ws.columns]
+    out = pd.DataFrame(np.nan, index=ws.index, columns=ws.columns)
+    for d in ws.index:
+        ref = ws.loc[d, cols].dropna().values
+        if len(ref) < 20:
+            continue
+        ref = np.sort(ref)
+        row = ws.loc[d].values.astype(float)
+        ok = ~np.isnan(row)
+        pct = np.searchsorted(ref, row[ok], side="right") / len(ref)
+        vals = np.full(len(row), np.nan)
+        vals[ok] = np.clip(np.round(pct * 98 + 1), 1, 99)
+        out.loc[d] = vals
+    return out
+
+
+def _th_features(c, v, tickers, uni):
+    """Per ticker, last TH_W sessions: 1-day return (bp), RS rating, relative volume x10, flags
+    (bit0 close > SMA50, bit1 close at a 52-week closing high, bit2 no data)."""
+    tk = [t for t in dict.fromkeys(tickers) if t in c]
+    C = c[tk].astype(float)
+    V = v.reindex(columns=tk).astype(float)
+    rs = _th_rs_panel(c[[t for t in dict.fromkeys(list(uni) + tk) if t in c]].astype(float), uni)
+    r1 = (C / C.shift(1) - 1).iloc[-TH_W:]
+    a50 = (C > C.rolling(50).mean()).iloc[-TH_W:]
+    hi = C.rolling(252, min_periods=200).max()
+    nh = (C >= hi * 0.9999).iloc[-TH_W:] & hi.iloc[-TH_W:].notna()
+    rv = (V / V.shift(1).rolling(50, min_periods=20).mean()).iloc[-TH_W:]
+    have = C.iloc[-TH_W:].notna() & C.shift(1).iloc[-TH_W:].notna()
+    out = {}
+    for t in tk:
+        h = have[t].values
+        if h.sum() < 5:
+            continue
+        rr = r1[t].values
+        rsv = rs[t].values if t in rs else np.full(len(rr), np.nan)
+        rvv = rv[t].values
+        fl = (a50[t].values.astype(int) | (nh[t].values.astype(int) << 1) | ((~h).astype(int) << 2))
+        out[t] = [",".join("" if not h[i] or rr[i] != rr[i] else str(int(round(rr[i] * 1e4))) for i in range(len(rr))),
+                  ",".join("" if rsv[i] != rsv[i] else str(int(rsv[i])) for i in range(len(rsv))),
+                  ",".join("" if not h[i] or rvv[i] != rvv[i] else str(int(min(rvv[i], 99.9) * 10 + 0.5)) for i in range(len(rvv))),
+                  "".join(str(int(x)) for x in fl)]
+    return [d.strftime("%Y-%m-%d") for d in r1.index], out
+
+
+def _th_discover(df, u, c, v, themes, days=5):
+    """Potential Emerging Themes: >= 3 liquid stocks in the same industry, or in one cluster of correlated daily returns,
+    that at the same time show RS acceleration, unusual volume and a new 52-week high - and are mostly NOT already
+    in a theme basket. Checked on each of the last `days` sessions so one-day spikes can be told apart."""
+    st = df.set_index("ticker")
+    liq = [t for t in st.index if (st.at[t, "avg_dollar_vol_M"] or 0) >= 3 and t in c]
+    C = c[liq].astype(float)
+    V = v.reindex(columns=liq).astype(float)
+    rs = _th_rs_panel(C, liq)
+    hi = C.rolling(252, min_periods=200).max()
+    nh = (C >= hi * 0.9999)
+    rv = V / V.shift(1).rolling(50, min_periods=20).mean()
+    ind = u.set_index("ticker")["industry"].reindex(liq)
+    in_theme = {t for m in themes.values() for t in m}
+    R = (C / C.shift(1) - 1).iloc[-61:]
+
+    def cand_on(k):  # k = sessions back (0 = today)
+        i = len(C) - 1 - k
+        j = len(rs) - 1 - k
+        if j - 20 < 0:
+            return set()
+        rs0, rs10, rs20 = rs.iloc[j], rs.iloc[j - 10], rs.iloc[j - 20]
+        acc = ((rs0 - rs20) >= 10) | ((rs0 >= 85) & (rs0 > rs10))
+        vol = rv.iloc[i - 4:i + 1].max() >= 1.5
+        high = nh.iloc[i - 9:i + 1].any()
+        ok = acc & vol & high & (rs0 >= 70)
+        return set(ok[ok].index)
+
+    hist = [cand_on(k) for k in range(days)]
+    today = hist[0]
+    groups = []
+    for name, g in ind[ind.index.isin(today)].groupby(ind[ind.index.isin(today)]):
+        m = sorted(g.index)
+        if len(m) >= 3:
+            groups.append(("Industry", str(name), m))
+    # correlation clusters across industries (60 sessions of daily returns)
+    cl = sorted(today)
+    if len(cl) >= 3:
+        cm = R[cl].corr(min_periods=40).values
+        n = len(cl)
+        seen, comps = set(), []
+        for a in range(n):
+            if a in seen:
+                continue
+            stack, comp = [a], []
+            seen.add(a)
+            while stack:
+                x = stack.pop()
+                comp.append(x)
+                for y in range(n):
+                    if y not in seen and cm[x, y] == cm[x, y] and cm[x, y] >= 0.55:
+                        seen.add(y)
+                        stack.append(y)
+            if len(comp) >= 3:
+                comps.append(sorted(cl[x] for x in comp))
+        for m in comps:
+            if not any(set(m) <= set(g[2]) for g in groups):
+                inds = ind.reindex(m).dropna().value_counts()
+                groups.append(("Correlated returns", ", ".join(map(str, inds.index[:2])) or "Mixed", m))
+    out = []
+    for kind, name, m in groups:
+        cov = sum(t in in_theme for t in m) / len(m)
+        persist = sum(len(set(m) & h) >= 3 for h in hist)
+        r20 = (C[m].iloc[-1] / C[m].iloc[-21] - 1).median() * 100
+        out.append({"kind": kind, "name": name, "members": m, "covered": round(cov, 2), "seen": int(persist), "days": days,
+                    "med_r20": round(float(r20), 1) if r20 == r20 else None,
+                    "new": cov < 0.5, "rs": [int(rs[t].iloc[-1]) if rs[t].iloc[-1] == rs[t].iloc[-1] else None for t in m]})
+    out.sort(key=lambda g: (-g["new"], -g["seen"], -len(g["members"])))
+    return {"n_cand": len(today), "groups": out[:25],
+            "rule": "liquid (avg $ volume >= $3M), RS >= 70 and (RS up >= 10 in 20 sessions, or RS >= 85 and above its level "
+                    "10 sessions ago), relative volume >= 1.5x on at least one of the last 5 sessions, and a 52-week closing "
+                    "high in the last 10 sessions; >= 3 such stocks in one industry or in one cluster whose 60-session daily "
+                    "return correlation is >= 0.55. 'New' = fewer than half of them are in any theme basket."}
+
+
+def _th_extended_hours(tickers, last_date):
+    """Today's pre-market (04:00-09:30 ET) and after-hours (16:00 ET to build time) from Yahoo 5-minute bars.
+    Separate from every regular-session calculation."""
+    import yfinance as yf
+    out = {}
+    tk = sorted(set(tickers))
+    for i in range(0, len(tk), 80):
+        b = tk[i:i + 80]
+        d = yf.download(b, period="5d", interval="5m", prepost=True, auto_adjust=False,
+                        group_by="ticker", threads=True, progress=False)
+        if d is None or not len(d):
+            continue
+        idx = d.index.tz_convert("America/New_York") if d.index.tz is not None else d.index.tz_localize("UTC").tz_convert("America/New_York")
+        for t in b:
+            try:
+                x = d[t] if isinstance(d.columns, pd.MultiIndex) else d
+                x = x.set_axis(idx)
+                x = x.dropna(subset=["Close"])
+                if not len(x):
+                    continue
+                day = x[x.index.date == last_date]
+                prev = x[(x.index.date < last_date)]
+                mins = day.index.hour * 60 + day.index.minute
+                pmins = prev.index.hour * 60 + prev.index.minute
+                reg = day[(mins >= 570) & (mins < 960)]
+                pre = day[(mins >= 240) & (mins < 570)]
+                ah = day[mins >= 960]
+                preg = prev[(pmins >= 570) & (pmins < 960)]
+                rec = {}
+                if len(pre) and len(preg):
+                    pc = float(preg.Close.iloc[-1])
+                    rec["pre"] = [round(float(pre.Close.iloc[-1]), 4), round((float(pre.Close.iloc[-1]) / pc - 1) * 100, 2),
+                                  int(pre.Volume.fillna(0).sum()), pre.index[-1].strftime("%H:%M")]
+                if len(ah) and len(reg):
+                    rc = float(reg.Close.iloc[-1])
+                    rec["ah"] = [round(float(ah.Close.iloc[-1]), 4), round((float(ah.Close.iloc[-1]) / rc - 1) * 100, 2),
+                                 int(ah.Volume.fillna(0).sum()), ah.index[-1].strftime("%H:%M")]
+                if rec:
+                    out[t] = rec
+            except Exception:
+                continue
+    return out
+
+
+def theme_radar(df, u, o, h, l, c, v, themes, demo):
+    import time as _t
+    t0 = _t.time()
+    uni = list(df.ticker)
+    etf = {k: [e for e in m if e in c] for k, m in TH_ETF_BASKETS.items()}
+    basket_tk = {t for m in themes.values() for t in m} | {e for m in etf.values() for e in m}
+    st = df.set_index("ticker")
+    liq = [t for t in uni if (st.at[t, "avg_dollar_vol_M"] or 0) >= 5]
+    ship = list(dict.fromkeys(liq + [t for t in basket_tk if t in c] + [e for e in ["SPY", "QQQ"] if e in c]))
+    dates, feat = _th_features(c, v, ship, uni)
+    os.makedirs(TH_DIR, exist_ok=True)
+    with open(os.path.join(TH_DIR, "f.json"), "w") as f:
+        json.dump({"d": dates, "t": feat}, f, separators=(",", ":"))
+    try:  # px files for ETF members so the Event Tracker can use them too
+        write_px(o, h, l, c, [e for m in etf.values() for e in m])
+    except Exception as e:
+        print("v16 px for ETFs skipped:", repr(e))
+    disc = {"groups": [], "n_cand": 0, "rule": ""}
+    try:
+        disc = _th_discover(df, u, c, v, themes)
+    except Exception as e:
+        print("v16 discovery failed:", repr(e))
+    ext, ext_why = {}, None
+    last = c.dropna(how="all").index[-1]
+    if demo:
+        ext_why = "demo data"
+    else:
+        try:
+            ext = _th_extended_hours(list(basket_tk) + [t for g in disc["groups"] for t in g["members"]], last.date())
+        except Exception as e:
+            ext_why = "download failed: " + repr(e)[:80]
+    try:
+        built = _ny_now().strftime("%Y-%m-%d %H:%M")
+        bar = bar_status(last)
+    except Exception:
+        built, bar = None, "official"
+    missing = sorted(t for t in basket_tk if t not in feat)
+    print(f"v16 Theme Radar: {len(feat)} tickers shipped, {len(disc['groups'])} discovery groups, "
+          f"{len(ext)} with extended-hours data, missing {missing} ({_t.time() - t0:.0f}s)")
+    return {"ok": True, "w": TH_W, "asof": dates[-1], "etf": etf, "disc": disc, "ext": ext, "ext_why": ext_why,
+            "built_ny": built, "bar": bar, "missing": missing, "seed": TH_SEED_EVENTS,
+            "fsize": os.path.getsize(os.path.join(TH_DIR, "f.json"))}
+
+
+_v16_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v16_build(u, o, h, l, c, v, themes, demo)
+    try:
+        D16 = theme_radar(df, u, o, h, l, c, v, themes, demo)
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "function page(" in html and "#pg-more" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + "var D16=" + json.dumps(clean(D16), separators=(",", ":")) + ";" + V16_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+        else:
+            print("v16 Theme Radar skipped: page system not present")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("v16 Theme Radar failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
