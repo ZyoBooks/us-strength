@@ -1,0 +1,143 @@
+# ================================================================== v8: Trading rules (Theme Health guard + Overtrade breaker)
+# Browser-only JavaScript: reads the theme table and stock table already on the page plus the user's own trades
+# (IndexedDB). Nothing personal is written to the repository. Also fixes two v7 snapshot bugs (theme kind case,
+# archived scanner tags stored as a comma-separated string).
+V8_JS = r"""
+/* ================= v8: Trading rules · Theme Health guard + Overtrade breaker =================
+   Runs only in this browser. Reads data already on the page (D5.ign theme table, S stock table) and your own trades.
+   Nothing here blocks you: it warns, asks for confirmation, and records whether a trade was taken against your rules. */
+document.head.insertAdjacentHTML('beforeend',`<style>.rgl{display:inline-block;border-radius:6px;padding:1px 7px;font-size:11px;font-weight:700;white-space:nowrap}.rg-red{background:#2a1312;color:#ff8b80}.rg-yellow{background:#2a2110;color:#f2c14e}.rg-green{background:#10261b;color:#5fd38d}.rg-gray{background:var(--chip);color:var(--mut)}.rgul{margin:4px 0 0 16px;padding:0;font-size:12px}.rgbox{border-radius:10px;padding:8px 10px;margin:6px 0;font-size:13px;border:1px solid var(--line);background:var(--chip)}</style>`);
+/* fix: theme kind is 'Themes'/'Industries' in D5.ign; match the first letter in any case */
+pfThemeOf=function(t,groups){const out=[];const ind=(S[t]||{}).industry;Object.entries(D.themes||{}).forEach(([n,m])=>{if(m.includes(t))out.push(n)});
+  const k=x=>String(x.kind||'').charAt(0).toLowerCase();const g=(groups||[]).filter(x=>(k(x)==='t'&&out.includes(x.name))||(k(x)==='i'&&x.name===ind));
+  if(!g.length)return {theme:out[0]||ind||null,status:null};g.sort((a,b)=>(b.med_rs||0)-(a.med_rs||0));return {theme:g[0].name+(k(g[0])==='t'?' (theme)':' (industry)'),status:g[0].status}};
+/* fix: archived daily records store scanner tags as one comma-separated string ("A,E,EP,BO"); the snapshot needs a list */
+const RG_SC={EP:'EP',BO:'Breakout today',NB:'Near breakout',VCP:'VCP',NH:'New 52w high',HV:'HVE/HV1'};
+const _rgHist=pfHist;pfHist=async function(d){const h=await _rgHist(d);if(h&&Array.isArray(h.cols)&&!h._rgn){const i=h.cols.indexOf('scans');
+  if(i>=0)(h.stocks||[]).forEach(r=>{let v=r[i];if(typeof v==='string')v=v?v.split(',').map(x=>x.trim()).filter(Boolean):[];if(Array.isArray(v))r[i]=v.map(x=>RG_SC[x]||x)});h._rgn=1}return h};
+const RG_DEF={brkLosses:3,brkDD:8,brkTrades:5,brkFactor:0.5,brkAuto:true,exit1:'EMA20',exit2:'SMA50'};
+const RG_LBL={red:'Theme ending',yellow:'Theme weakening',green:'Theme healthy',gray:'Not a leading theme'};
+const RG_FLD={EMA10:'d_ema10',EMA20:'d_ema20',SMA50:'d_sma50'};
+const _rgMig=pfMigrate;pfMigrate=function(s){const o=_rgMig(s);o.settings=Object.assign({},RG_DEF,o.settings);return o};
+const rgO=()=>Object.assign({},RG_DEF,(PF.st||{}).settings||{});
+const rgAsof=()=>esc5(D5&&D5.mkt?D5.mkt.asof:D.asof);
+/* ---------- Theme Health ---------- */
+function rgGroups(t){const s=S[t]||{},th=Object.entries(D.themes||{}).filter(([n,m])=>m.includes(t)).map(([n])=>n);
+  return (D5.ign||[]).filter(g=>(g.kind==='Themes'&&th.includes(g.name))||(g.kind==='Industries'&&g.name===s.industry))}
+function rgGroupHealth(g){const L=(g.top||[]).filter(x=>S[x]),n=L.length,b50=L.filter(x=>S[x].d_sma50!=null&&S[x].d_sma50<0),b20=L.filter(x=>S[x].d_ema20!=null&&S[x].d_ema20<0),why=[];
+  const weak=g.status==='Weak';if(weak)why.push('Group status is Weak (median RS below 40 and falling)');
+  const rs=g.med_rs20!=null&&g.med_rs!=null&&g.med_rs20-g.med_rs>=10&&(g.d5==null||g.d5<0);if(rs)why.push(`Median RS fell ${g.med_rs20} → ${g.med_rs} over 20 sessions and is still falling (5-day change ${g.d5??'?'})`);
+  const l50=n>=3&&b50.length/n>=0.5;if(l50)why.push(`${b50.length} of ${n} leaders closed below SMA50 (${b50.join(', ')})`);
+  const br=g.a50!=null&&g.a50<50;if(br)why.push(`Only ${g.a50}% of members are above SMA50`);
+  const l20=n>=3&&b20.length/n>=0.5;if(l20)why.push(`${b20.length} of ${n} leaders closed below EMA20 (${b20.join(', ')})`);
+  const hard=[rs,l50,br].filter(Boolean).length,lv=weak||hard>=2?'red':(hard||l20)?'yellow':['Ignition','Expanding','Leading'].includes(g.status)?'green':'gray';
+  if(lv==='gray')why.push(`Group status is ${g.status}: not igniting, expanding or leading`);
+  return {g,lv,why,name:g.name+(g.kind==='Themes'?' (theme)':' (industry)'),status:g.status}}
+function rgTheme(t){const gs=rgGroups(t).map(rgGroupHealth);if(!gs.length)return {lv:'gray',why:['Not in a theme or industry with at least 3 liquid members'],name:null,status:null};
+  gs.sort((a,b)=>(b.g.med_rs||0)-(a.g.med_rs||0));return gs[0]}
+function rgThemeHTML(th,compact){return `<div class="rgbox"><span class="rgl rg-${th.lv}">${RG_LBL[th.lv]}</span> ${th.name?'<b>'+esc5(th.name)+'</b>':''}${th.status?` <span class="pfsm">status ${esc5(th.status)}</span>`:''}${th.why.length&&!(compact&&th.lv==='green')?`<ul class="rgul">${th.why.map(x=>`<li>${esc5(x)}</li>`).join('')}</ul>`:''}</div>`}
+/* ---------- exit rule on the stock itself ---------- */
+function rgExit(t,o){const s=S[t];if(!s)return {lv:'gray',msg:'No scanner data for this ticker: exit rule cannot be checked.'};
+  const f1=RG_FLD[o.exit1],f2=RG_FLD[o.exit2],b2=f2&&s[f2]!=null&&s[f2]<0,b1=f1&&s[f1]!=null&&s[f1]<0;
+  if(b2)return {lv:'red',msg:`Closed below ${o.exit2} (${fmt(s[f2],1)}%): your rule says exit the rest.`};
+  if(b1)return {lv:'yellow',msg:`Closed below ${o.exit1} (${fmt(s[f1],1)}%): your rule says sell part.`};
+  return {lv:'green',msg:`Above ${[o.exit1,o.exit2].filter(x=>RG_FLD[x]).join(' and ')||'your exit lines'}.`}}
+/* ---------- Overtrade breaker ---------- */
+async function rgBreaker(){const st=PF.st,o=rgO(),ds=await pfDates();
+  const cl=st.trades.filter(t=>t.status==='closed'&&t.tx.length).map(t=>({end:Math.max(...t.tx.map(x=>x.ts)),pnl:pfCalc(t,null).real})).sort((a,b)=>b.end-a.end);
+  let losses=0;for(const x of cl){if(x.pnl<0)losses++;else break}
+  let dd=null;try{const es=await pfEquitySeries();if(es&&es.s.length)dd=es.s[es.s.length-1][2]}catch(e){}
+  const since=ds.length>=5?ds[ds.length-5]:null,n5=since?st.trades.filter(t=>t.tx.length&&nyParts(Math.min(...t.tx.map(x=>x.ts))).date>=since).length:0;
+  let lv='green';const why=[];
+  if(losses>=o.brkLosses+2){lv='red';why.push(`${losses} losing trades in a row (pause from ${o.brkLosses+2})`)}else if(losses>=o.brkLosses){lv='yellow';why.push(`${losses} losing trades in a row (limit ${o.brkLosses})`)}
+  if(dd!=null&&dd<=-o.brkDD){lv='red';why.push(`Account is ${(-dd).toFixed(1)}% below its peak (pause from ${o.brkDD}%)`)}else if(dd!=null&&dd<=-o.brkDD/2){if(lv!=='red')lv='yellow';why.push(`Account is ${(-dd).toFixed(1)}% below its peak (warning from ${o.brkDD/2}%)`)}
+  if(n5>=o.brkTrades){if(lv==='green')lv='yellow';why.push(`${n5} new trades in the last 5 sessions (limit ${o.brkTrades})`)}
+  return {lv,why,losses,dd,n5,factor:lv==='green'?1:o.brkFactor,o}}
+function rgBrkHTML(b){const o=b.o,cut=+(+PF.st.settings.riskPct*b.factor).toFixed(3);
+  if(b.lv==='green')return `<div class="rgbox"><span class="rgl rg-green">Overtrade breaker: OK</span> <span class="pfsm">${b.losses} loss(es) in a row · ${b.dd==null?'drawdown n/a':'drawdown '+(-b.dd).toFixed(1)+'%'} · ${b.n5} new trade(s) in 5 sessions</span></div>`;
+  return `<div class="rgbox"><span class="rgl rg-${b.lv}">${b.lv==='red'?'Overtrade breaker: PAUSE':'Overtrade breaker: SLOW DOWN'}</span><ul class="rgul">${b.why.map(x=>`<li>${esc5(x)}</li>`).join('')}</ul>
+   <div class="pfsm" style="margin-top:4px">${b.lv==='red'?'Your rule: no new trades until this clears, or trade at reduced size only. ':''}Reduced risk per trade: ${cut}% (${Math.round(b.factor*100)}% of ${PF.st.settings.riskPct}%)${o.brkAuto?' · applied automatically in Add Trade':' · not applied automatically (see Trading rules)'}. Cash is a position.</div></div>`}
+/* ---------- risk calculator uses the reduced risk while the breaker is active ---------- */
+var RG_F=1,RG_PENDING=null;const _rgRisk=pfRisk;pfRisk=function(base,rp,...a){return _rgRisk(base,rp*RG_F,...a)};
+const _rgSave=pfSave;pfSave=async function(){if(RG_PENDING&&Date.now()-RG_PENDING.at<120000){const tr=PF.st.trades.filter(t=>!t.rules&&t.created>=RG_PENDING.at-2000).pop();if(tr){const p=Object.assign({},RG_PENDING);delete p.at;tr.rules=p;RG_PENDING=null}}return _rgSave()};
+/* ---------- Add Trade: rules panel + confirmation ---------- */
+const _rgAdd=pfAddTrade;pfAddTrade=function(pre){_rgAdd(pre);const m=[...document.querySelectorAll('.pfm')].pop();if(!m||!m.querySelector('#arisk'))return;const q=k=>m.querySelector(k);
+  const box=el('div',{id:'arules'});q('#arisk').before(box);let brk=null;
+  const cur=()=>{const t=q('#a1').value.trim().toUpperCase(),sets=[...q('#a6').querySelectorAll('.on')].map(x=>x.textContent);return {t,sets,pb:sets.some(x=>/Pullback|Bounce|Reversal/.test(x)),th:t&&S[t]?rgTheme(t):null,s:S[t]}};
+  const draw=()=>{const c=cur();let h=`<div class="pfw b"><b>📏 Your trading rules</b> <span class="pfsm">· latest scanner close ${rgAsof()}</span></div>`;
+    h+=brk?rgBrkHTML(brk):'<p class="pfsm">Checking the overtrade breaker…</p>';
+    if(c.th){h+=rgThemeHTML(c.th);if(c.th.lv==='red'&&c.pb)h+=`<div class="pfw r">⛔ Your rule: no pullback / bounce / reversal buys in a theme that is ending.</div>`;else if(c.th.lv==='red')h+=`<div class="pfw y">This theme is ending. Your pullback rule applies to the setups you tick below.</div>`}
+    else if(c.t)h+=`<div class="rgbox"><span class="rgl rg-gray">Theme health unknown</span> <span class="pfsm">${esc5(c.t)} is not in the scanner universe.</span></div>`;
+    if(c.s&&c.s.d_sma50!=null&&c.s.d_sma50<0)h+=`<div class="pfw r">Price closed below SMA50 (${fmt(c.s.d_sma50,1)}%).</div>`;
+    h+=`<p class="pfsm">Theme health and trend use the latest scanner close, not your entry time. These are your rules, not predictions.</p>`;box.innerHTML=h};
+  const refresh=async()=>{brk=await rgBreaker();RG_F=brk.o.brkAuto?brk.factor:1;q('#a3').dispatchEvent(new Event('input'));draw()};
+  ['input','change'].forEach(ev=>q('#a1').addEventListener(ev,draw));q('#a6').addEventListener('click',()=>setTimeout(draw,0));
+  new MutationObserver(()=>{const d=q('#arisk .pfw.b');if(RG_F<1&&d&&!d.dataset.rg){d.dataset.rg=1;d.insertAdjacentHTML('beforeend',` <span class="rgl rg-yellow">breaker ×${RG_F} → ${+(PF.st.settings.riskPct*RG_F).toFixed(3)}%</span>`)}}).observe(q('#arisk'),{childList:true});
+  const mo=new MutationObserver(()=>{if(!document.body.contains(m)){RG_F=1;RG_PENDING=null;mo.disconnect()}});mo.observe(document.body,{childList:true});
+  m.addEventListener('click',e=>{if(!e.target.closest('#asave'))return;const c=cur(),bad=[];
+    if(brk&&brk.lv==='red')bad.push('Overtrade breaker says PAUSE: '+brk.why.join('; '));
+    if(c.th&&c.th.lv==='red'&&c.pb)bad.push(`Pullback-type buy in an ending theme (${c.th.name})`);
+    if(bad.length&&!confirm('This trade breaks your own rules:\n\n• '+bad.join('\n• ')+'\n\nSave anyway? It will be marked "Against a red rule" in Analytics.')){e.stopPropagation();e.preventDefault();return}
+    RG_PENDING={at:Date.now(),version:1,overridden:bad.length>0,reasons:bad,riskFactor:RG_F,
+      theme:c.th?{name:c.th.name,lv:c.th.lv,status:c.th.status,why:c.th.why}:null,breaker:brk?{lv:brk.lv,losses:brk.losses,dd:brk.dd,n5:brk.n5}:null,asof:D5&&D5.mkt?D5.mkt.asof:D.asof}},true);
+  draw();refresh()};
+/* ---------- Positions: theme health + exit rule on every open position ---------- */
+const _rgPos=pfPositions;pfPositions=async function(b){await _rgPos(b);const open=PF.st.trades.filter(t=>t.status==='open');if(!open.length)return;const brk=await rgBreaker(),o=brk.o;let nRed=0,nExit=0;
+  open.forEach(tr=>{const btn=b.querySelector(`[data-act="Details"][data-id="${tr.id}"]`);if(!btn)return;const th=rgTheme(tr.ticker),ex=rgExit(tr.ticker,o);if(th.lv==='red')nRed++;if(ex.lv==='red')nExit++;
+    btn.closest('.pfa').insertAdjacentHTML('beforebegin',`${rgThemeHTML(th,true)}<div class="rgbox"><span class="rgl rg-${ex.lv}">Exit rule</span> ${esc5(ex.msg)}</div>`)});
+  b.insertAdjacentHTML('afterbegin',`${rgBrkHTML(brk)}${nRed||nExit?`<div class="pfw r">${nRed?nRed+' position(s) in an ending theme. ':''}${nExit?nExit+' position(s) closed below '+o.exit2+'.':''}</div>`:''}<p class="pfsm">Rules checked against the scanner close ${rgAsof()}.</p>`)};
+/* ---------- Overview: breaker card + Trading rules settings ---------- */
+const _rgOv=pfOverview;pfOverview=async function(b){await _rgOv(b);const brk=await rgBreaker();const k=b.querySelector('.kp');if(k)k.insertAdjacentHTML('afterend',rgBrkHTML(brk));
+  const s=b.querySelector('#pfset');if(s){s.insertAdjacentHTML('afterend','<button id="rgset">📏 Trading rules</button>');b.querySelector('#rgset').onclick=rgSettings}};
+function rgSettings(){const o=rgO(),opt=v=>['EMA10','EMA20','SMA50','None'].map(x=>`<option${x===v?' selected':''}>${x}</option>`).join('');
+  const m=pfModal(`<h3>📏 Trading rules</h3><p class="pfsm">Stored only in this browser. Rules warn and ask for confirmation; they never place or cancel orders.</p>
+   <h4>Overtrade breaker</h4><label>Losing trades in a row → slow down (pause at this + 2)</label><input id="r1" type="number" min="1" value="${o.brkLosses}">
+   <label>Drawdown from account peak, % → pause (slow down at half)</label><input id="r2" type="number" step="0.5" min="1" value="${o.brkDD}">
+   <label>New trades in the last 5 sessions → slow down</label><input id="r3" type="number" min="1" value="${o.brkTrades}">
+   <label>Risk multiplier while slowed down or paused</label><input id="r4" type="number" step="0.05" min="0.1" max="1" value="${o.brkFactor}">
+   <label>Apply the reduced risk automatically in Add Trade</label><select id="r5"><option value="1"${o.brkAuto?' selected':''}>Yes</option><option value="0"${o.brkAuto?'':' selected'}>No, only warn</option></select>
+   <h4>Exit rule on open positions</h4><label>Close below → sell part</label><select id="r6">${opt(o.exit1)}</select><label>Close below → exit the rest</label><select id="r7">${opt(o.exit2)}</select>
+   <div class="pfa"><button id="rs">Save</button><button id="rd">Defaults</button><button data-close>Cancel</button></div>
+   <details class="pfw b" style="margin-top:10px"><summary>Formulas</summary>
+   <b>Theme health</b> (strongest group the stock belongs to, from the scanner's theme and industry table):<br>
+   A = status Weak · B = median RS fell ≥ 10 points vs 20 sessions ago and the 5-day median RS change is negative · C = at least half of the group's top leaders (up to 6 by RS, minimum 3) closed below SMA50 · D = fewer than 50% of members above SMA50 · E = at least half of the top leaders closed below EMA20.<br>
+   <span class="rgl rg-red">Theme ending</span> = A, or two of B/C/D · <span class="rgl rg-yellow">Theme weakening</span> = any one of B/C/D/E · <span class="rgl rg-green">Theme healthy</span> = none, and status Ignition/Expanding/Leading · <span class="rgl rg-gray">Not a leading theme</span> = none, other status.<br>
+   Pullback-type setups = any setup whose name contains Pullback, Bounce or Reversal.<br>
+   <b>Overtrade breaker:</b> losing trades in a row = closed trades with realized P&L &lt; 0, counted back from the most recent until the first non-loss · drawdown = today's equity vs its highest daily value (Overview equity curve) · new trades = trades whose first fill is on or after the 5th-last trading date.</details>`);
+  const g=k=>m.querySelector(k).value;
+  m.querySelector('#rs').onclick=async()=>{Object.assign(PF.st.settings,{brkLosses:Math.max(1,Math.round(+g('#r1')||3)),brkDD:Math.max(1,+g('#r2')||8),brkTrades:Math.max(1,Math.round(+g('#r3')||5)),brkFactor:Math.min(1,Math.max(0.1,+g('#r4')||0.5)),brkAuto:g('#r5')==='1',exit1:g('#r6'),exit2:g('#r7')});await pfSave();m.remove();toast('Rules saved on this device');pfRender()};
+  m.querySelector('#rd').onclick=async()=>{Object.assign(PF.st.settings,RG_DEF);await pfSave();m.remove();toast('Default rules');pfRender()}}
+/* ---------- Analytics: did following the rules pay? ---------- */
+const _rgAn=pfAnalytics;pfAnalytics=async function(b){await _rgAn(b);const rs=await pfRows();if(!rs.length)return;
+  const lv={red:'Ending',yellow:'Weakening',green:'Healthy',gray:'Not leading'};
+  b.insertAdjacentHTML('beforeend',`<h3>Your rules</h3>`+pfGroupTable('Rules at entry',rs,r=>!r.tr.rules?'Not recorded':r.tr.rules.overridden?'Against a red rule':'Within rules',['Within rules','Against a red rule','Not recorded'])
+   +pfGroupTable('Theme health at entry',rs,r=>r.tr.rules&&r.tr.rules.theme?lv[r.tr.rules.theme.lv]:'Not recorded',['Healthy','Weakening','Ending','Not leading','Not recorded'])
+   +pfGroupTable('Overtrade breaker at entry',rs,r=>r.tr.rules&&r.tr.rules.breaker?{green:'OK',yellow:'Slow down',red:'Pause'}[r.tr.rules.breaker.lv]:'Not recorded',['OK','Slow down','Pause','Not recorded'])
+   +`<p class="pfsm">Rule status is recorded when you save a trade (from this version on). Trades added earlier or by CSV import show Not recorded. Associations only, not cause and effect.</p>`)};
+"""
+
+_v8_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v8_build(u, o, h, l, c, v, themes, demo)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "function pfAddTrade" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + V8_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+            print("v8 Trading rules layer added")
+        else:
+            print("v8 Trading rules skipped: Portfolio layer not present")
+    except Exception as e:
+        print("v8 Trading rules failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
