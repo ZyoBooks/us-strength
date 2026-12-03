@@ -1,0 +1,137 @@
+V6_JS = r"""
+/* ================= v6: ZyoBooks Contextual Edge Score · Research Hypothesis v1.0 ================= */
+document.head.insertAdjacentHTML('beforeend',`<style>
+.eg{display:inline-block;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700;cursor:pointer;margin-left:3px;white-space:nowrap;border:0}
+.g-Ap,.g-A{background:#10261b;color:var(--g)}.g-Bp,.g-B{background:#132033;color:#8fb4ef}.g-C{background:#2a2110;color:var(--a)}.g-D{background:#2a1312;color:var(--r)}.g-X{background:var(--chip);color:var(--mut)}
+.eov{position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:999;overflow:auto;padding:14px 8px}
+.ebox{max-width:660px;margin:0 auto;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px}
+.prm{font-size:11px;font-weight:700;border-radius:6px;padding:1px 6px;white-space:nowrap}
+.p-OK{background:#10261b;color:var(--g)}.p-WATCHLIST{background:#2a2110;color:var(--a)}.p-NO,.p-EXCLUDED{background:#2a1312;color:var(--r)}
+.mbt{font-size:11px;padding:2px 7px;margin:1px;border-radius:6px;border:1px solid var(--line);background:var(--chip);color:var(--txt);cursor:pointer}.mbt.on{border-color:var(--g);color:var(--g)}
+.ebar{height:6px;border-radius:3px;background:var(--chip);overflow:hidden;min-width:50px}.ebar i{display:block;height:100%;background:var(--b)}
+.eit{width:100%}.eit td{font-size:12px;vertical-align:top;text-align:left}.eit td:last-child{text-align:right}
+</style>`);
+var EI=D6.items,EK=EI.map(x=>x[0]),ECAT=D6.cats,EW0=EI.map(x=>x[3]);
+var EW=(()=>{const s=LS.get('edge_w',null);return Array.isArray(s)&&s.length===EW0.length?s.map(Number):EW0.slice()})();
+var EMAN=LS.get('edge_man',{});
+var gCls=g=>g?'g-'+g.replace('+','p'):'g-X';
+var pCls=p=>'p-'+(p||'').split(' ')[0];
+function eGrade(x){if(x==null)return null;for(const [lo,g] of D6.grades)if(x>=lo)return g;return 'D'}
+function eCalc(s){const r=D6.s[s.ticker];if(!r)return null;const [e0,a0,x,perm]=r,man=EMAN[s.ticker]||{};
+  const W=EW.reduce((a,b)=>a+b,0)||1;let ear=0,av=0;const cat={},it=[];
+  EK.forEach((k,i)=>{let e=e0[i],a=a0[i]==='1'?1:a0[i]==='h'?.5:0,m=false;if(man[k]!=null&&EI[i][5]){e=man[k];a=1;m=true}
+    const w=EW[i],c=EI[i][1];cat[c]=cat[c]||{e:0,a:0,w:0};cat[c].e+=w*e;cat[c].a+=w*a;cat[c].w+=w;ear+=w*e;av+=w*a;it.push({k,i,e,a,m,w,c})});
+  const sc=av>0?ear/av*100:null,cov=av/W;
+  const C={};ECAT.forEach(([c])=>{const z=cat[c];C[c]=z&&z.a>0?z.e/z.a*100:null;C['cov_'+c]=z&&z.w?z.a/z.w:0});
+  return {score:sc,conf:ear/W*100,cov,grade:eGrade(sc),complete:cov>=D6.complete,C,it,x,perm}}
+function eApply(){D.stocks.forEach(s=>{const r=eCalc(s);s._e=r;if(r){s.e_score=r.score==null?null:Math.round(r.score);s.e_grade=r.grade;s.e_cov=Math.round(r.cov*100);s.e_conf=Math.round(r.conf);s.e_perm=r.perm;ECAT.forEach(([c])=>s['e_'+c]=r.C[c]==null?null:Math.round(r.C[c]))}})}
+eApply();
+function eTag(s){if(!s||!s._e||s._e.score==null)return '';const r=s._e;return `<button class="eg ${gCls(r.grade)}" data-edge="${s.ticker}" title="Edge Score${r.complete?'':' (provisional, coverage '+s.e_cov+'%)'} · tap for scorecard">${r.grade} ${s.e_score}${r.complete?'':'ᴾ'}</button>`}
+var _tkc6=tkc;tkc=function(r){const s=S[r.ticker];return _tkc6(r).replace('</span><div',`</span>${eTag(s)}<div`)};cTk.h=r=>tkc(r);
+document.addEventListener('click',e=>{const b=e.target.closest('[data-edge]');if(!b)return;e.preventDefault();e.stopPropagation();eCard(b.dataset.edge)},true);
+/* ---- raw values per item (what the formula saw) ---- */
+function eRaw(k,s,x){const f=(v,d=1)=>v==null?'–':(+v).toFixed(d);const [uv,rx,big,keep,ago,eg0,eg1,rg0,rg1,run,age,surp,pat]=x;
+  const g=v=>v==null?'–':(v>=0?'+':'')+(+v).toFixed(0)+'%';
+  return ({rs:`RS ${s.RS??'–'}`,acc:`RS Δ20D ${fmt(s.dRS20,0)} · RS line 63D high: ${s.rl_nh63?'yes':'no'}`,grp:s.cf_grp?`${esc5(s.cf_grp)} · median RS ${s.cf_grp_rs}`:'not in a theme/industry with ≥3 liquid members',
+   pm:`max 20-session gain ${f(s.power_move,0)}%`,hi52:`${f(s['%_from_52w_high'])}% from 52W high`,
+   rev:`latest Q YoY ${g(rg0)} · prior Q YoY ${g(rg1)}`,eps:`latest Q YoY ${g(eg0)} · prior Q YoY ${g(eg1)}`,surp:surp==null?'no reported surprise':`last surprise ${fmt(surp,1)}%`,
+   guid:(s.cat||'').includes('Guidance raise')?'headline keyword “raises guidance” (Candidate)':'no headline evidence',game:/FDA|Contract/.test(s.cat||'')?esc5(s.cat)+' (Candidate)':'no headline evidence',
+   early:`listed ${age==null?'?':age+' y'} · strong-EPS run ${run==null?'?':run+' Q'}`,
+   hv:s.hve?'HVE in last 5 days':s.hvipo?'HVIPO':s.hv1?'HV1 in last 5 days':'none',uvol:`${f(uv,2)}× avg (best up day, 10D)`,rx:`${f(rx,2)}× avg range (best up day, 10D)`,
+   clv:`CLV10 ${f(s.clv10,2)}`,keep:big==null?'–':big<3?`biggest day +${f(big)}% (< 3%)`:`+${f(big)}% day ${ago} sessions ago · ${f(keep*100,0)}% held`,res:`${fmt(s.ddrs,2)}% vs SPY on down days`,
+   ctr:`5D range ${s.adr20?f(s.rg5/s.adr20,1):'–'} ADR`,pat:pat?pat.replace(/_/g,' ')+' (Candidate)':'no pattern Candidate',dry:`V5/V50 ${f(s.dryup,2)}`,
+   hl:'3 blocks of 5 sessions',ema:`EMA10 ${fmt(s.d_ema10)}% · EMA20 ${fmt(s.d_ema20)}% · ADR ${f(s.adr20)}%`,piv:`${fmt(s.d_hi20)}% from 20D high · ${s.adr20?f(s.d_sma50/s.adr20,1):'–'} ADR above SMA50`,
+   adr:`ADR20 ${f(s.adr20)}%`,dvol:`$${f(s.adv20,0)}M/day`,flt:s.float_M==null?'float unknown':`${f(s.float_M,0)}M shares`})[k]||''}
+/* ---- radar ---- */
+function eRadar(r){const n=ECAT.length,R=90,cx=120,cy=110,pt=(i,v)=>{const a=-Math.PI/2+i*2*Math.PI/n;return [cx+Math.cos(a)*R*v,cy+Math.sin(a)*R*v]};
+  let g='';[.25,.5,.75,1].forEach(z=>g+=`<polygon points="${ECAT.map((_,i)=>pt(i,z).join(',')).join(' ')}" fill="none" stroke="#2a2f38"/>`);
+  ECAT.forEach(([c,nm],i)=>{const [x,y]=pt(i,1.18),v=r.C[c];g+=`<line x1="${cx}" y1="${cy}" x2="${pt(i,1)[0]}" y2="${pt(i,1)[1]}" stroke="#2a2f38"/><text x="${x}" y="${y}" fill="#8a909a" font-size="10" text-anchor="middle">${nm.split(' ')[0]} ${v==null?'?':Math.round(v)}</text>`});
+  const P=ECAT.map(([c],i)=>pt(i,(r.C[c]??0)/100).join(',')).join(' ');
+  const Pc=ECAT.map(([c],i)=>pt(i,r.C['cov_'+c]).join(',')).join(' ');
+  return `<svg viewBox="-30 -5 300 230" style="width:100%;max-width:340px;display:block;margin:auto">${g}<polygon points="${Pc}" fill="none" stroke="#8a909a" stroke-dasharray="3 3"/><polygon points="${P}" fill="rgba(77,143,232,.25)" stroke="#4d8fe8" stroke-width="2"/></svg>
+   <div class="mut" style="font-size:10px;text-align:center">blue = score per category (of available points) · dashed = data coverage per category</div>`}
+/* ---- scorecard ---- */
+function eCard(t){const s=S[t];if(!s||!s._e)return toast('No Edge Score for '+t);const r=s._e,x=r.x;
+  const st=z=>z.a===0?'<span class="mut">?</span>':z.e>=.75*z.a?'<span class="up">✓</span>':z.e<=.25*z.a?'<span class="dn">✗</span>':'<span style="color:var(--a)">~</span>';
+  const pts=z=>z.a===0?'<span class="mut">– / '+z.w+'</span>':`<b>${(z.e*z.w).toFixed(1)}</b><span class="mut"> / ${(z.a*z.w).toFixed(z.a===1?0:1)}${z.a<1?' of '+z.w:''}</span>`;
+  const strong=r.it.filter(z=>z.a>0&&z.e>=.75*z.a),weak=r.it.filter(z=>z.a>0&&z.e<=.25*z.a),miss=r.it.filter(z=>z.a<1);
+  const nm=z=>EI[z.i][2];
+  let h=`<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start"><div><b style="font-size:20px">${t}</b> <span class="mut">${esc5(s.name||'')}</span><div class="mut" style="font-size:12px">${esc5(s.industry||'')} · $${s.price?.toFixed(2)} · RS ${s.RS}</div></div><button class="chip" id="ecx">✕</button></div>
+   <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:10px 0"><span class="eg ${gCls(r.grade)}" style="font-size:18px;padding:4px 10px">${r.grade}</span>
+   <div><b style="font-size:18px">${r.score.toFixed(0)}</b> <span class="mut">/ 100${r.complete?'':' provisional'}</span><div class="mut" style="font-size:11px">Confirmed ${r.conf.toFixed(0)} (missing = 0) · Data coverage ${(r.cov*100).toFixed(0)}%</div></div>
+   <span class="prm ${pCls(r.perm)}" style="font-size:12px">${r.perm==='OK'?'Permission: OK to consider':r.perm}</span></div>
+   ${!r.complete?`<div class="banner YELLOW" style="margin:6px 0;cursor:default">Provisional: only ${(r.cov*100).toFixed(0)}% of points have data (need ≥ ${D6.complete*100}%). The score is scaled to the available points and may change when data arrives.</div>`:''}
+   <p class="note" style="margin:4px 0">${{'WATCHLIST ONLY':'QQQ is not GREEN → watchlist only for new longs.','NO NEW LONG':'Price is below SMA50 → no new long.','EXCLUDED':'Buyout / deal Candidate (price pinned or deal headline) → excluded.','OK':'Market and trend gates pass. This is still not a buy signal — the score measures quality, not timing or probability.'}[r.perm]||''}</p>
+   ${eRadar(r)}
+   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:8px;margin:10px 0;font-size:12px">
+   <div><b class="up">Strengths</b><div>${strong.map(nm).join(' · ')||'<span class="mut">none</span>'}</div></div><div><b class="dn">Weaknesses</b><div>${weak.map(nm).join(' · ')||'<span class="mut">none</span>'}</div></div><div><b class="mut">Missing data</b><div class="mut">${miss.map(z=>nm(z)+(z.a===.5?' (half)':'')).join(' · ')||'none'}</div></div></div>`;
+  ECAT.forEach(([c,cn])=>{const its=r.it.filter(z=>z.c===c),tw=its.reduce((a,z)=>a+z.w,0),te=its.reduce((a,z)=>a+z.w*z.e,0),ta=its.reduce((a,z)=>a+z.w*z.a,0);
+    h+=`<h3 style="margin:14px 0 4px;font-size:15px">${cn} <span class="mut" style="font-size:12px">${te.toFixed(1)} / ${tw} pts${ta<tw?' · data for '+ta.toFixed(1):''}</span></h3><table class="eit">${its.map(z=>{const it=EI[z.i];
+      return `<tr><td style="width:18px">${st(z)}</td><td><b>${it[2]}</b>${z.m?' <span class="stI s-Building">Manual</span>':''}<div class="mut">${eRaw(z.k,s,x)}</div>${it[5]?`<div style="margin-top:3px"><span class="mut" style="font-size:10px">Your assessment:</span>${[['Pass',1],['Partial',.5],['Fail',0]].map(([l,v])=>`<button class="mbt ${z.m&&EMAN[t][z.k]===v?'on':''}" data-man="${t}|${z.k}|${v}">${l}</button>`).join('')}${z.m?`<button class="mbt" data-man="${t}|${z.k}|x">Clear</button>`:''}</div>`:''}</td><td style="white-space:nowrap;text-align:right">${pts(z)}</td></tr>`}).join('')}</table>`});
+  h+=`<p class="note">Formulas are fixed for v${D6.v} (see Edge Score → Formulas). Your weights and manual assessments are stored only on this device and are not written to the research database. Research Hypothesis v${D6.v} — not a probability of success and not a proven edge.</p>
+   <div class="row" style="gap:6px"><a class="chip" href="https://finviz.com/quote.ashx?t=${t}" target="_blank">Open in Finviz</a><a class="chip" href="https://www.tradingview.com/chart/?symbol=${t}" target="_blank">TradingView</a><button class="chip" id="ecsv">Export CSV</button></div>`;
+  let ov=$('#eov');if(!ov){ov=el('div',{className:'eov',id:'eov'});document.body.append(ov);ov.onclick=e=>{if(e.target===ov)ov.remove()}}
+  ov.innerHTML=`<div class="ebox">${h}</div>`;$('#ecx').onclick=()=>ov.remove();
+  $('#ecsv').onclick=()=>dl(t+'_edge_score.csv',['item,category,points,earned,available,manual,value'].concat(r.it.map(z=>[EI[z.i][2],z.c,z.w,(z.e*z.w).toFixed(2),(z.a*z.w).toFixed(2),z.m?'yes':'',`"${eRaw(z.k,s,x).replace(/<[^>]+>/g,'').replace(/"/g,"'")}"`].join(','))).join('\n'));
+  ov.querySelectorAll('[data-man]').forEach(b=>b.onclick=()=>{const [tt,k,v]=b.dataset.man.split('|');EMAN[tt]=EMAN[tt]||{};if(v==='x')delete EMAN[tt][k];else EMAN[tt][k]=+v;if(!Object.keys(EMAN[tt]).length)delete EMAN[tt];LS.set('edge_man',EMAN);eApply();eCard(tt);toast('Saved on this device')})}
+/* ---- Edge Score page ---- */
+(function(){const g=document.querySelector('#pg-more .mgrid');if(g){g.insertAdjacentHTML('afterbegin',`<button class="mbtn" data-m6="edge" style="border-color:#2c7a4a">Edge Score<small>Quality scorecard · v${D6.v} hypothesis</small></button>`);g.querySelector('[data-m6]').onclick=()=>openPg('edge')}})();
+page('edge','Contextual Edge Score');var eTop=20,eComp=true,ePerm=false,eMin={L:0,F:0,D:0,S:0,T:0};
+RENDER.edge=()=>{const b=$('#edge-body');
+  b.innerHTML=`<div class="banner YELLOW" style="margin:4px 0 10px;cursor:default"><b>Research Hypothesis v${D6.v}</b> — a quality checklist turned into points. Not a probability of success, not a buy signal, not a proven edge. Trading permission is shown separately.</div>
+   <div class="row" id="etop" style="margin:6px 0"></div>
+   <label class="mut" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="ecomp" ${eComp?'checked':''}> Complete scores only (data coverage ≥ ${D6.complete*100}%)</label>
+   <label class="mut" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="eperm" ${ePerm?'checked':''}> Permission OK only</label>
+   <div class="ctl" style="margin:6px 0;flex-wrap:wrap">Min category %: ${ECAT.map(([c,n])=>`${n.split(' ')[0]} <input class="num" data-emin="${c}" type="number" value="${eMin[c]}" style="width:48px">`).join(' ')}</div>
+   <div id="ewarn"></div><div id="ebt"></div><div id="et"></div>
+   <div class="secH"><h3>Grade distribution (liquid stocks, default weights)</h3></div><div id="edist"></div>
+   <div class="secH"><h3>Data readiness</h3></div><div id="erdy"></div>
+   <div class="secH"><h3>Double-counting check</h3></div><div id="ecor"></div>
+   <div class="secH"><h3>Research: score vs follow-through</h3></div><div id="estd"></div>
+   <div class="secH"><h3>Formulas (fixed for v${D6.v})</h3></div><div id="efm"></div>`;
+  const draw=()=>{$('#etop').innerHTML='';[10,20,50,0].forEach(n=>{const x=el('button',{className:'chip'+(n===eTop?' on':''),textContent:n?'Top '+n:'All'});x.onclick=()=>{eTop=n;draw()};$('#etop').append(x)});
+    let rows=D.stocks.filter(s=>LIQ(s)&&s.e_score!=null&&(!eComp||s._e.complete)&&(!ePerm||s.e_perm==='OK')&&ECAT.every(([c])=>!eMin[c]||(s['e_'+c]??-1)>=eMin[c]));
+    rows.sort((a,b)=>b._e.score-a._e.score||b.RS-a.RS);if(eTop)rows=rows.slice(0,eTop);
+    const np=rows.filter(s=>!s._e.complete).length;
+    $('#ewarn').innerHTML=np?`<div class="banner YELLOW" style="margin:6px 0;cursor:default">⚠ ${np} of ${rows.length} rows are <b>provisional</b> (ᴾ, coverage &lt; ${D6.complete*100}%) and are mixed with complete scores. Provisional scores are scaled to the points that have data and are less reliable.</div>`:'';
+    const cc=ECAT.map(([c,n])=>({l:c,f:'e_'+c,h:r=>r['e_'+c]==null?'<span class="mut">?</span>':`${r['e_'+c]}<div class="ebar"><i style="width:${r['e_'+c]}%"></i></div>`,x:r=>r['e_'+c]}));
+    table('#et','edge',[cTk,{l:'Grade',f:'e_score',h:r=>`<button class="eg ${gCls(r.e_grade)}" data-edge="${r.ticker}">${r.e_grade}</button>`,x:r=>r.e_grade},
+      {l:'Score',f:'e_score',h:r=>`<b>${r.e_score}</b>${r._e.complete?'':'<span class="mut">ᴾ</span>'}`},{l:'Confirmed',f:'e_conf'},{l:'Coverage',f:'e_cov',h:r=>r.e_cov+'%'},...cc,
+      {l:'Permission',f:'e_perm',h:r=>`<span class="prm ${pCls(r.e_perm)}">${r.e_perm}</span>`},cRS,{l:'Conf.',f:'cf_n'}],rows,{sort:2,name:'edge_score'+(eTop?'_top'+eTop:'')})};
+  $('#ecomp').onchange=e=>{eComp=e.target.checked;draw()};$('#eperm').onchange=e=>{ePerm=e.target.checked;draw()};
+  b.querySelectorAll('[data-emin]').forEach(x=>x.onchange=()=>{eMin[x.dataset.emin]=+x.value||0;draw()});draw();
+  const L=D.stocks.filter(s=>LIQ(s)&&s._e&&s._e.score!=null),dist={};L.forEach(s=>{const k=s.e_grade+(s._e.complete?'':'ᴾ');dist[k]=(dist[k]||0)+1});
+  $('#edist').innerHTML=`<div class="tw"><table><tr><th>Grade</th><th>Range</th><th>Complete</th><th>Provisional</th></tr>${D6.grades.map(([lo,g],i)=>`<tr><td><span class="eg ${gCls(g)}">${g}</span></td><td>${lo}–${i?D6.grades[i-1][0]-1:100}</td><td>${dist[g]||0}</td><td class="mut">${dist[g+'ᴾ']||0}</td></tr>`).join('')}</table></div><p class="note">Your current weights${EW.join()!==EW0.join()?' (<b>custom</b>)':' (default)'}. Manual assessments: ${Object.keys(EMAN).length} stocks.</p>`;
+  $('#erdy').innerHTML=`<p class="note" style="margin:0">Share of ${D6.n_liq} liquid stocks where each input is available today. Missing data is never scored as zero — it lowers coverage.</p><div class="tw"><table><tr><th>Item</th><th>Pts</th><th>Data</th><th>Source</th></tr>${EI.map(([k,c,n,w],i)=>{const r=D6.ready[k];return `<tr><td>${n}<div class="mut" style="font-size:10px">${ECAT.find(z=>z[0]===c)[1]}</div></td><td>${w}</td><td><b class="${r[0]>=80?'up':r[0]>=40?'':'dn'}">${r[0]}%</b>${r[1]?` <span class="mut">+${r[1]}% half</span>`:''}</td><td class="mut" style="font-size:11px">${c==='F'?(['guid','game'].includes(k)?'headline keywords (Candidate) or manual':'Yahoo Finance (refreshed ~400 stocks/day)'):k==='flt'?'Yahoo Finance':k==='pat'?'automated Candidate / manual':'daily prices'}</td></tr>`}).join('')}</table></div>`;
+  const cr=D6.corr||[];$('#ecor').innerHTML=`<p class="note" style="margin:0">Spearman rank correlation between sub-scores across liquid stocks today (pairs with |ρ| ≥ 0.5). |ρ| ≥ 0.7 means two items largely measure the same thing, so together they count it twice — consider lowering one weight.</p>`+(cr.length?`<div class="tw"><table><tr><th>Item A</th><th>Item B</th><th>ρ</th><th>n</th></tr>${cr.map(([a,b2,r,n])=>`<tr><td>${EI[EK.indexOf(a)][2]}</td><td>${EI[EK.indexOf(b2)][2]}</td><td class="${Math.abs(r)>=.7?'dn':''}"><b>${r}</b>${Math.abs(r)>=.7?' ⚠':''}</td><td>${n}</td></tr>`).join('')}</table></div>`:'<p class="mut">No pair at |ρ| ≥ 0.5.</p>');
+  const St=D6.study;let sh='';
+  if(!St||!St.n_days)sh='<p class="note">No stored scores yet. Each official close stores every liquid stock\'s score (research/scores/DATE.csv.gz) and the nightly backfill adds reconstructed price-only scores for past days. Results appear once 1+ sessions have passed.</p>';
+  else{const hz=[1,3,5,10,20,60],cell=(r,k)=>r[k]==null?'<span class="mut">–</span>':sg(r[k],1);
+    const tb=(rs,lab)=>`<div class="tw"><table><tr><th>${lab}</th><th>n</th>${hz.map(k=>`<th>D${k}</th>`).join('')}<th>Win D20</th><th>vs SPY D20</th><th>MFE20</th><th>MAE20</th></tr>${rs.map(r=>`<tr><td>${r._l}</td><td>${r.n}<div class="mut" style="font-size:10px">${r.days}d</div></td>${hz.map(k=>`<td>${cell(r,'D'+k)}<div class="mut" style="font-size:9px">${r['n'+k]||''}</div></td>`).join('')}<td>${r.win20==null?'–':r.win20+'%'}</td><td>${cell(r,'ex20')}</td><td>${cell(r,'MFE20')}</td><td>${cell(r,'MAE20')}</td></tr>`).join('')}</table></div>`;
+    sh=`<p class="note" style="margin:0">${St.n_days} scored days (${St.first} → ${St.last}), ${St.n_live_days} live. Every liquid stock is included, winners and losers alike. Entry = close of the scan day; only fully elapsed horizons are counted (n under each cell). <b>Reconstructed</b> days use price-only scores (no fundamentals), today's index members (survivorship bias) and adjusted prices. Overlapping days are not independent samples. Small samples are not evidence of an edge.</p>`;
+    ['live','reconstructed'].forEach(src=>{const g=St.by_grade.filter(r=>r.src===src);if(g.length)sh+=`<h4 style="margin:10px 0 4px">By grade · ${src}</h4>`+tb(g.map(r=>Object.assign({_l:`<span class="eg ${gCls(r.grade)}">${r.grade}</span>`},r)),'Grade')});
+    ['live','reconstructed'].forEach(src=>{const g=St.by_cat.filter(r=>r.src===src);if(g.length)sh+=`<h4 style="margin:10px 0 4px">By category · top 20% vs bottom 20% each day · ${src}</h4>`+tb(g.flatMap(r=>[Object.assign({_l:`${r.name.split(' ')[0]} <span class="up">top</span>`},r.hi),Object.assign({_l:`${r.name.split(' ')[0]} <span class="dn">bottom</span>`},r.lo)]),'Category')});
+    if(St.ic.length)sh+=`<h4 style="margin:10px 0 4px">Rank correlation (score vs forward return, averaged per day)</h4><div class="tw"><table><tr><th>Score</th><th>Source</th>${[5,10,20].map(k=>`<th>D${k}</th>`).join('')}</tr>${[...new Set(St.ic.map(r=>r.src+'|'+r.col))].map(key=>{const [src,col]=key.split('|');return `<tr><td>${col==='score'?'Total':ECAT.find(z=>z[0]===col)[1]}</td><td class="mut">${src}</td>${[5,10,20].map(k=>{const r=St.ic.find(z=>z.src===src&&z.col===col&&z.h===k);return `<td>${r?sg(r.ic,2)+`<div class="mut" style="font-size:9px">${r.days}d · ${r.pos}%&gt;0</div>`:'–'}</td>`}).join('')}</tr>`}).join('')}</table></div><p class="note">0 = no relation, positive = higher score went with higher forward return. Typical useful values in research are small (0.02–0.10) and must hold over many independent periods.</p>`;
+    if(St.signals&&St.signals.length)sh+=`<h4 style="margin:10px 0 4px">Follow-through Tracker signals by Edge grade (${St.n_signals} signals)</h4>`+tb(St.signals.map(r=>Object.assign({_l:`<span class="eg ${gCls(r.grade)}">${r.grade}</span>`},r)),'Grade')}
+  $('#estd').innerHTML=sh;
+  $('#efm').innerHTML=`<div class="tw"><table class="eit">${ECAT.map(([c,cn])=>`<tr><td colspan="3"><b>${cn}</b> <span class="mut">${EI.filter(x=>x[1]===c).reduce((a,x)=>a+x[3],0)} pts default</span></td></tr>`+EI.filter(x=>x[1]===c).map(x=>`<tr><td>${x[2]}${x[5]?' <span class="mut" style="font-size:10px">· manual allowed</span>':''}</td><td>${x[3]}</td><td class="mut">${esc5(x[4])}</td></tr>`).join('')).join('')}</table></div>
+   <p class="note"><b>Scores.</b> Each item earns 0–100% of its points. <b>Score</b> = earned ÷ points that have data × 100 (Provisional when coverage &lt; ${D6.complete*100}%). <b>Confirmed</b> = earned ÷ all points × 100 (missing counted as 0, a lower bound). <b>Coverage</b> = points with data ÷ all points. Grades: ${D6.grades.map(([lo,g])=>g+' ≥ '+lo).join(' · ')}. Category % = earned ÷ available points in that category.<br><b>Trading permission</b> (separate from quality): QQQ not GREEN → WATCHLIST ONLY · price below SMA50 → NO NEW LONG · buyout Candidate (price pinned or deal headline) → EXCLUDED.<br><b>Why thresholds are fixed:</b> changing criteria would make today's scores incomparable with the stored research history. You can change <b>weights</b> in Settings (affects only your view; research files always use the default v${D6.v} weights).</p>`};
+/* ---- Settings: Edge weights ---- */
+(function(){const R0=RENDER.set;RENDER.set=()=>{R0();const b=$('#set-body');
+  b.insertAdjacentHTML('beforeend',`<h3 style="margin:16px 0 6px">Edge Score weights (v${D6.v})</h3><p class="note" style="margin:0">Points per item; any total is rescaled to 100. Formulas and thresholds are fixed (see Edge Score → Formulas). Stored on this device only.</p>
+   ${ECAT.map(([c,cn])=>`<div style="margin:8px 0 2px"><b>${cn}</b></div>`+EI.map((x,i)=>x[1]===c?`<div class="ctl" style="margin:3px 0">${x[2]} <input class="num" data-ew="${i}" type="number" min="0" value="${EW[i]}"> <span class="mut" style="font-size:11px">default ${x[3]}</span></div>`:'').join('')).join('')}
+   <div class="row" style="margin-top:8px"><button class="chip" id="ewsv">Save Edge weights</button><button class="chip" id="ewrs">Default Edge weights</button><button class="chip" id="emrs">Clear all manual assessments</button></div>`);
+  $('#ewsv').onclick=()=>{EW=[...document.querySelectorAll('[data-ew]')].map(x=>Math.max(0,+x.value||0));if(!EW.some(x=>x>0))EW=EW0.slice();LS.set('edge_w',EW);eApply();toast('Edge weights saved')};
+  $('#ewrs').onclick=()=>{EW=EW0.slice();LS.set('edge_w',EW);eApply();RENDER.set();toast('Default weights')};
+  $('#emrs').onclick=()=>{if(!confirm('Clear all manual Edge assessments on this device?'))return;EMAN={};LS.set('edge_man',EMAN);eApply();toast('Manual assessments cleared')}}})();
+/* ---- Daily Action: Edge grade on candidate cards + shortcut ---- */
+(function(){const _cc=candCard;candCard=(s,i)=>_cc(s,i).replace(`<b>${s.cf_n}/9</b>`,`<b>${s.cf_n}/9</b> ${eTag(s)}`);
+  const R=RENDER.act;RENDER.act=()=>{R();const n=D.stocks.filter(s=>LIQ(s)&&s._e&&s._e.complete&&s._e.score>=80&&s.e_perm==='OK').length;
+    $('#act-body').insertAdjacentHTML('beforeend',`<div class="banner GREEN" style="margin:10px 0 0" onclick="openPg('edge')">Edge Score: ${n} complete A/A+ with permission OK · tap for scorecards (research hypothesis v${D6.v})</div>`)}})();
+"""
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
