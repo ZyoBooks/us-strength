@@ -135,9 +135,3 @@ def build(u, o, h, l, c, v, themes, demo):
     except Exception as e:
         print("v8 Trading rules failed (rest of the app is fine):", repr(e))
     return df, gdf, path
-
-
-# ================================================================== run
-if __name__ == "__main__":
-    main()
-    write_app_files()
