@@ -156,9 +156,3 @@ async function pfImportCSV(){const m=pfModal(`<h3>Import trades from CSV</h3><p 
 async function pfDeleteAll(){const v=prompt('This permanently deletes ALL trades, notes, screenshots and settings stored in this browser. Export a backup first.\n\nType DELETE to confirm:');if(v!=='DELETE')return toast('Cancelled');
   await pfTx('kv','readwrite',s=>s.clear());await pfTx('media','readwrite',s=>s.clear());PF.st=null;await pfLoad();toast('All personal data deleted from this browser');pfRender()}
 """
-
-
-# ================================================================== run
-if __name__ == "__main__":
-    main()
-    write_app_files()
