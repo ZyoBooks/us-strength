@@ -1,0 +1,238 @@
+# ================================================================== v15: Setup backtest
+V15_JS = r"""
+/* ================= v15: Setup backtest page + one-line summary on the Setups card =================
+   D15 comes from the build: simulated trades on daily bars, entry at the next session's open, stop at the signal day's low.
+   Expectancy in R with a 95% interval. A study of the past, not a forecast and not a probability for any one stock. */
+var BTS=Object.assign({model:'trail',setup:'Pullback'},LS.get('bt_set',{}));
+const BT_TAB={pb:'Pullback',ready:'Base breakout',just:'Base breakout'};
+const btR=x=>x==null?'–':(x>0?'+':'')+x.toFixed(2)+'R';
+function btRow(setup,model,row){return ((typeof D15!=='undefined'&&D15.rows)||[]).find(r=>r.setup===setup&&r.model===model&&r.row===row)}
+function btVerdict(r){if(!r||!r.n)return '<span class="mut">no trades</span>';if(r.n<30)return `<span class="mut">n=${r.n} · too few to judge</span>`;
+  if(r.lo!=null&&r.lo>0)return '<span class="up">positive (95% range above 0)</span>';if(r.hi!=null&&r.hi<0)return '<span class="dn">negative (95% range below 0)</span>';return '<span class="mut">not clearly different from 0</span>'}
+(function(){const g=document.querySelector('#pg-more .mgrid');if(!g)return;const b=el('button',{className:'mbtn'},'Setup backtest<small>does the edge hold? · expectancy in R</small>');b.onclick=()=>openPg('bt');g.prepend(b)})();
+page('bt','Setup backtest');
+RENDER.bt=()=>{const b=$('#bt-body');if(typeof D15==='undefined'||!D15.ok){b.innerHTML=`<p class="mut">Backtest not available in this build${typeof D15!=='undefined'&&D15.why?': '+esc5(D15.why):''}.</p>`;return}
+  const P=D15.params,setups=[...new Set(D15.rows.map(r=>r.setup))];if(!setups.includes(BTS.setup))BTS.setup=setups[0];
+  const rows=D15.rows.filter(r=>r.setup===BTS.setup&&r.model===BTS.model);
+  b.innerHTML=`<p class="note" style="margin:4px 0">Daily bars ${esc5(D15.from)} → ${esc5(D15.to)} · ${D15.n_tickers} stocks · earnings dates known for ${D15.earn_cov}. Each signal is a simulated trade: <b>buy at the next session's open, stop at the signal day's low</b>, risk between 0.25 and 3 ADR, one open trade per stock and setup. Results in R (1R = entry − stop).</p>
+   <div class="seg" style="margin:6px 0;display:flex;flex-wrap:wrap">${setups.map(s=>`<button data-bts="${esc5(s)}" class="${s===BTS.setup?'on':''}">${esc5(s)}</button>`).join('')}</div>
+   <div class="ctl" style="margin:4px 0">Exit <select id="btm"><option value="trail"${BTS.model==='trail'?' selected':''}>stop, then first close below SMA10 (from day 3, max ${P.hold} sessions)</option><option value="fix"${BTS.model==='fix'?' selected':''}>stop, else close after ${P.fix} sessions</option></select></div>
+   <div class="tw"><table><tr><th>Group</th><th>Trades</th><th>Win %</th><th>Expectancy</th><th>95% range</th><th>Avg win</th><th>Avg loss</th><th>≥3R</th><th>Verdict</th></tr>
+   ${rows.map(r=>`<tr${r.n<30?' style="opacity:.65"':''}><td>${esc5(r.row)}</td><td>${r.n}${r.days?`<div class="mut" style="font-size:10px">${r.days} days</div>`:''}</td><td>${r.n?r.win+'%':'–'}</td><td><b>${btR(r.exp)}</b></td><td>${r.lo==null?'–':btR(r.lo)+' … '+btR(r.hi)}</td><td>${btR(r.aw)}</td><td>${btR(r.al)}</td><td>${r.n?r.r3+'%':'–'}</td><td>${btVerdict(r)}</td></tr>`).join('')}</table></div>
+   <details class="note" style="margin-top:8px" open><summary><b>How to read this · limits</b></summary>
+   Expectancy = average R per trade; positive means the rules made money on average even if fewer than half the trades won. The 95% range shows how sure we can be: if it crosses 0, the edge is not proven. Rows with fewer than 30 trades are faded.<br>
+   <b>Definitions.</b> Pullback = the Setups-card pullback rules (RS ≥ ${P.rs}, close and EMA20 above a rising SMA50, within 25% of the 52-week high, ≥ 1 ADR below the 20-day high, 5-day volume ≤ 80% of 50-day, within −0.5…+1 ADR of EMA10/EMA20/SMA50). HTF breakout = the scanner's high-tight-flag on the prior day, then a close above the prior 10-day high. Base breakout = first close above the prior 30-day high, RS ≥ ${P.rs}, above SMA50. Strong theme = median RS of the stock's theme (or industry) ≥ ${P.theme} that day. Earnings-gap catalyst = within ${P.look} sessions: an earnings session (or the next) that gapped up and closed ≥ +5% on ≥ 2× volume, with the close still above that day's low. QQQ GREEN = the app's regime rule. RS here = rank of the 3/6/9/12-month weighted return within this universe each day.<br>
+   <b>Limits.</b> Universe = today's index members (stocks that collapsed and were removed are missing, which flatters results). Theme lists are today's lists, chosen with hindsight. Earnings dates exist only for stocks whose history the app has fetched. No commissions, slippage or gaps inside a day beyond the open; daily bars cannot show intraday order. Signals on the same day are related, so the true sample is smaller than the trade count. Past results do not guarantee future results.</details>`;
+  b.querySelectorAll('[data-bts]').forEach(x=>x.onclick=()=>{BTS.setup=x.dataset.bts;LS.set('bt_set',BTS);RENDER.bt()});
+  $('#btm').onchange=e=>{BTS.model=e.target.value;LS.set('bt_set',BTS);RENDER.bt()}};
+/* one line on the Setups card */
+if(typeof sxRender==='function'){const _btRender=sxRender;sxRender=function(){_btRender();const box=$('#sxbox');if(!box||typeof D15==='undefined'||!D15.ok)return;
+  const st=BT_TAB[SXS.tab];if(!st)return;const a=btRow(st,'trail','Pattern only'),y=btRow(st,'trail','Your system: strong theme + earnings catalyst');if(!a)return;
+  const tw=box.querySelector('.tw')||box.querySelector('p.mut');if(!tw)return;
+  tw.insertAdjacentHTML('beforebegin',`<div class="sxn" style="margin:2px 0 6px;cursor:pointer" id="btln">📈 Backtest ${esc5(st)} (${esc5(D15.from.slice(0,7))}→${esc5(D15.to.slice(0,7))}, 10-day trail): pattern only <b>${btR(a.exp)}</b>/trade (n=${a.n})${y&&y.n?` · theme + earnings catalyst <b>${btR(y.exp)}</b> (n=${y.n}${y.n<30?', too few':''})`:''} · <u>details</u></div>`);
+  $('#btln').onclick=()=>{BTS.setup=st;BTS.model='trail';LS.set('bt_set',BTS);openPg('bt')}};try{sxRender()}catch(e){console.error('BT',e)}}
+"""
+
+
+# ---- Setup backtest (event study on daily bars; every input uses only data up to the signal day)
+BT_MIN_RS = 70
+BT_THEME_RS = 70        # "strong theme" = median RS of the group's members that day
+BT_MAX_HOLD = 60        # sessions, 10-day-trail model
+BT_FIX_HOLD = 20        # sessions, fixed-hold model
+
+
+def _bt_rank(c):
+    sc = 0.4 * (c / c.shift(63) - 1) + 0.2 * (c / c.shift(126) - 1) + 0.2 * (c / c.shift(189) - 1) + 0.2 * (c / c.shift(252) - 1)
+    return sc.rank(axis=1, pct=True) * 98 + 1
+
+
+def _bt_trade(O, H, L, C, s10, e, stop_i, i, N, model):
+    """Enter at the next session's open; exit at the stop (or the open if it gaps below), else by the model."""
+    j0 = i + 1
+    entry = O[j0]
+    stop = stop_i
+    if not (entry == entry and stop == stop) or entry <= stop:
+        return None
+    risk = entry - stop
+    last = min(N - 1, j0 + (BT_MAX_HOLD if model == "trail" else BT_FIX_HOLD) - 1)
+    for j in range(j0, last + 1):
+        if L[j] == L[j] and L[j] <= stop:
+            px = O[j] if (j > j0 and O[j] == O[j] and O[j] < stop) else stop
+            return (px - entry) / risk, j
+        if model == "trail" and j >= j0 + 2 and C[j] == C[j] and s10[j] == s10[j] and C[j] < s10[j]:
+            return (C[j] - entry) / risk, j
+    if last < j0 + (BT_MAX_HOLD if model == "trail" else BT_FIX_HOLD) - 1:
+        return None                                     # not finished yet: left out
+    return (C[last] - entry) / risk, last
+
+
+def setup_backtest(df, u, o, h, l, c, v, themes):
+    import time as _t
+    t0 = _t.time()
+    tick = [t for t in df.ticker if t in c and t in o and t in h and t in l and t in v]
+    C = c[tick].ffill()
+    N = len(C)
+    if N < 320 or not tick:
+        return {"ok": False, "why": "not enough history"}
+    O, H, L, V = o[tick].ffill(), h[tick].ffill(), l[tick].ffill(), v[tick].fillna(0)
+    RS = _bt_rank(C)
+    # strong theme / industry per stock per day (current membership lists; see the limits note)
+    groups = {}
+    for name, mem in (themes or {}).items():
+        m = [t for t in mem if t in RS.columns]
+        if len(m) >= 3:
+            groups["T:" + name] = m
+    ind = df.set_index("ticker")["industry"] if "industry" in df else pd.Series(dtype=object)
+    for name, g in ind.groupby(ind):
+        m = [t for t in g.index if t in RS.columns]
+        if len(m) >= 3:
+            groups["I:" + str(name)] = m
+    gmed = {k: RS[m].median(axis=1).values for k, m in groups.items()}
+    strong = {}
+    in_theme = {t: [k for k, m in groups.items() if k.startswith("T:") and t in m] for t in tick}
+    in_ind = {t: [k for k, m in groups.items() if k.startswith("I:") and t in m] for t in tick}
+    import warnings
+    warnings.filterwarnings("ignore", message="All-NaN slice encountered")
+    for t in tick:
+        ks = in_theme[t] or in_ind[t]
+        strong[t] = np.nanmax(np.vstack([gmed[k] for k in ks]), axis=0) >= BT_THEME_RS if ks else np.zeros(N, bool)
+    # QQQ regime per day (same rule as the app)
+    if "QQQ" in c:
+        q = c["QQQ"].ffill()
+        q10, q20 = q.rolling(10).mean(), q.rolling(20).mean()
+        green = ((q10 > q20) & (q10 > q10.shift(5)) & (q20 > q20.shift(5))).values
+    else:
+        green = np.zeros(N, bool)
+    dates = [d.strftime("%Y-%m-%d") for d in C.index]
+    dates_arr = np.array(dates)
+    erec = df.set_index("ticker")
+    have_earn = 0
+    trades = []
+    for t in tick:
+        Cv, Ov, Hv, Lv, Vv = C[t].values, O[t].values, H[t].values, L[t].values, V[t].values
+        if np.isnan(Cv[-260:]).any():
+            continue
+        cs = pd.Series(Cv)
+        s10, s50 = cs.rolling(10).mean().values, cs.rolling(50).mean().values
+        e10, e20 = cs.ewm(span=10, adjust=False).mean().values, cs.ewm(span=20, adjust=False).mean().values
+        adr = (pd.Series(Hv / Lv - 1).rolling(20).mean() * 100).values
+        hs, ls = pd.Series(Hv), pd.Series(Lv)
+        hi252, hi20 = hs.rolling(252).max().values, hs.rolling(20).max().values
+        v5, v50 = pd.Series(Vv).rolling(5).mean().values, pd.Series(Vv).rolling(50).mean().values
+        avgp = pd.Series(Vv).rolling(50).mean().shift(1).values
+        rs = RS[t].values
+        # report sessions
+        r = erec.loc[t] if t in erec.index else {}
+        eds = set()
+        hstr = r.get("eps_hist") if hasattr(r, "get") else None
+        if isinstance(hstr, str) and hstr:
+            for p in hstr.split(";"):
+                d = p.split(":")[0].strip()
+                if len(d) == 10:
+                    eds.add(d)
+        known = len(eds) >= 4
+        have_earn += known
+        eidx = np.zeros(N, bool)
+        if known:
+            for d in eds:
+                k = int(np.searchsorted(dates_arr, d))
+                if 0 < k < N:
+                    eidx[k] = True
+        mv = np.r_[np.nan, Cv[1:] / Cv[:-1] - 1] * 100
+        big = (mv >= CT_MOVE) & (Vv >= CT_VOLX * avgp)
+        egap = big & (np.r_[False, Ov[1:] > Cv[:-1]]) & (eidx | np.r_[False, eidx[:-1]])
+        eg_idx = np.where(egap)[0]
+        # setup masks on day i
+        n = np.arange(N)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            dist = lambda x: (Cv / x - 1) * 100 / adr
+            near = np.nanmin(np.vstack([np.where((dist(x) >= -0.5) & (dist(x) <= 1), np.abs(dist(x)), np.inf) for x in (e10, e20, s50)]), axis=0) < np.inf
+            s50up = np.r_[np.zeros(10, bool), s50[10:] > s50[:-10]]
+            pb = ((rs >= BT_MIN_RS) & (Cv > s50) & (e20 > s50) & s50up & (Cv >= 0.75 * hi252)
+                  & ((Cv / hi20 - 1) * 100 <= -adr) & (v5 / v50 <= 0.8) & near)
+            prevhi10 = np.r_[np.full(1, np.nan), hs.rolling(10).max().values[:-1]]
+            prevhi30 = np.r_[np.full(1, np.nan), hs.rolling(30).max().values[:-1]]
+            c40 = cs.rolling(40).max().values
+            cmin = cs.shift(20).rolling(40).min().values
+            rg10 = ((hs.rolling(10).max() / ls.rolling(10).min() - 1) * 100).values
+            htf_prev = np.r_[False, ((c40 / cmin - 1 >= 0.9) & (Cv >= 0.75 * c40) & (rg10 < 25))[:-1]]
+            htf = htf_prev & (Cv > prevhi10)
+            cross = (Cv > prevhi30) & (np.r_[np.nan, Cv[:-1]] <= prevhi30)
+            bo = cross & (rs >= BT_MIN_RS) & (Cv > s50)
+        for name, mask in (("Pullback", pb), ("HTF breakout", htf), ("Base breakout", bo)):
+            busy = {"trail": -1, "fix": -1}
+            for i in np.where(mask)[0]:
+                if i < 260 or i + 1 >= N:
+                    continue
+                stop = Lv[i]
+                risk_adr = (Ov[i + 1] - stop) / Ov[i + 1] * 100 / adr[i] if Ov[i + 1] == Ov[i + 1] and adr[i] else None
+                if risk_adr is None or not (0.25 <= risk_adr <= 3):
+                    continue
+                k = eg_idx[(eg_idx <= i) & (eg_idx >= i - CT_LOOK)]
+                cat = "unknown" if not known else ("earn" if len(k) and Cv[i] >= Lv[k[-1]] else "none")
+                for model in ("trail", "fix"):
+                    if i <= busy[model]:
+                        continue
+                    res = _bt_trade(Ov, Hv, Lv, Cv, s10, None, stop, i, N, model)
+                    if res is None:
+                        continue
+                    R, j = res
+                    busy[model] = j
+                    trades.append((name, model, bool(strong[t][i]), cat, bool(green[i]), float(R), dates[i]))
+    out = []
+    tr = pd.DataFrame(trades, columns=["setup", "model", "theme", "cat", "green", "R", "date"])
+    rows = [("Pattern only", lambda d: d),
+            ("+ strong theme", lambda d: d[d.theme]),
+            ("+ earnings-gap catalyst", lambda d: d[d.cat == "earn"]),
+            ("No earnings catalyst (dates known)", lambda d: d[d.cat == "none"]),
+            ("Your system: strong theme + earnings catalyst", lambda d: d[d.theme & (d.cat == "earn")]),
+            ("Your system + QQQ GREEN", lambda d: d[d.theme & (d.cat == "earn") & d.green]),
+            ("Pattern only, QQQ not GREEN", lambda d: d[~d.green])]
+    for (s, mdl), g in (tr.groupby(["setup", "model"]) if len(tr) else []):
+        for lab, f in rows:
+            x = f(g).R
+            n = len(x)
+            if n == 0:
+                out.append({"setup": s, "model": mdl, "row": lab, "n": 0})
+                continue
+            se = float(x.std(ddof=1) / np.sqrt(n)) if n > 1 else None
+            out.append({"setup": s, "model": mdl, "row": lab, "n": n, "days": int(f(g).date.nunique()),
+                        "win": round(float((x > 0).mean() * 100), 1), "exp": round(float(x.mean()), 3),
+                        "lo": None if se is None else round(float(x.mean() - 1.96 * se), 3),
+                        "hi": None if se is None else round(float(x.mean() + 1.96 * se), 3),
+                        "aw": None if not (x > 0).any() else round(float(x[x > 0].mean()), 2),
+                        "al": None if not (x <= 0).any() else round(float(x[x <= 0].mean()), 2),
+                        "med": round(float(x.median()), 2), "r3": round(float((x >= 3).mean() * 100), 1)})
+    first = dates[260] if N > 260 else dates[0]
+    print(f"v15 Backtest: {len(tr)} simulated trades in {_t.time() - t0:.0f}s")
+    return {"ok": True, "from": first, "to": dates[-1], "n_tickers": len(tick), "earn_cov": int(have_earn),
+            "rows": out, "params": {"rs": BT_MIN_RS, "theme": BT_THEME_RS, "hold": BT_MAX_HOLD, "fix": BT_FIX_HOLD, "look": CT_LOOK}}
+
+
+_v15_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v15_build(u, o, h, l, c, v, themes, demo)
+    try:
+        D15 = setup_backtest(df, u, o, h, l, c, v, themes)
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "function sxRender" in html and "function page(" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + "var D15=" + json.dumps(clean(D15), separators=(",", ":")) + ";" + V15_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+        else:
+            print("v15 Backtest skipped: Setups layer not present")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("v15 Backtest failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
