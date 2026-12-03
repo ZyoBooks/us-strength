@@ -1,0 +1,19 @@
+date,node,cnt,mask,rs,rk,members,tax_ver
+2026-12-03,security/security-platforms,4.0,29.0,97.0,1.0,CRWD S ZS NTSK NET PANW FTNT CHKP CSCO TENB QLYS RPD VRNS RBRK CVLT ESTC DDOG,2026-12-04.2
+2026-12-03,security/security-platforms/cloud-security-zero-trust-sase,5.0,61.0,98.0,1.0,ZS NTSK NET PANW,2026-12-04.2
+2026-12-03,security/security-platforms/ai-security,5.0,61.0,98.0,3.0,CRWD PANW S ZS,2026-12-04.2
+2026-12-03,quantum-computing,5.0,31.0,46.0,3.0,IONQ QNT RGTI QBTS XNDU QUBT INFQ FORM COHR KEYS HQ IBM HON GOOGL MSFT AMZN NVDA ARQQ BTQ LAES WQEY QNC,2026-12-04.2
+2026-12-03,quantum-computing/quantum-hardware,4.0,29.0,8.0,41.0,IONQ QNT RGTI QBTS XNDU QUBT INFQ,2026-12-04.2
+2026-12-03,ai-software/data-ai-infrastructure-software/data-analytics-platforms,4.0,29.0,63.0,12.0,PLTR SNOW MDB DDOG ESTC,2026-12-04.2
+2026-12-03,defense/defense-it-services,4.0,53.0,77.0,5.0,CACI SAIC BAH LDOS PSN,2026-12-04.2
+2026-12-03,gics/communication-services/interactive-media-services,4.0,53.0,23.0,123.0,CARG GOOG GOOGL GTM META MTCH PPLI QNST RDDT TRIP YELP,2026-12-04.2
+2026-12-03,gics/consumer-discretionary/education-services,4.0,53.0,43.0,85.0,CVSA DUOL GHC LAUR LOPE LRN PRDO STRA UTI,2026-12-04.2
+2026-12-03,gics/consumer-discretionary/restaurants,5.0,55.0,69.0,30.0,BJRI BROS CAKE CAVA CBRL CMG DPZ DRI EAT MCD PZZA SBUX SHAK TXRH WEN WING YUM,2026-12-04.2
+2026-12-03,gics/consumer-staples/household-products,4.0,51.0,75.0,16.0,CENT CENTA CHD CL CLX ENR EPC IPAR KMB REYN WDFC,2026-12-04.2
+2026-12-03,gics/consumer-staples/soft-drinks-non-alcoholic-beverages,4.0,51.0,67.0,34.0,CELH COCO COKE FIZZ KDP KO MNST PEP,2026-12-04.2
+2026-12-03,gics/industrials/aerospace-defense,5.0,55.0,45.0,80.0,AIR ATI AVAV AXON BA BWXT CW GD GE HII HONA HWM HXL KRMN KTOS LHX LMT MOG-A NOC NPK PSN RTX SARO TDG TXT VSEC VVX,2026-12-04.2
+2026-12-03,gics/industrials/electrical-components-equipment,5.0,55.0,50.0,69.0,AME AYI BE EMR ENS ETN HAYW MRCY NVT NXT POWL ROK RRX ST VICR VRT WWD,2026-12-04.2
+2026-12-03,gics/industrials/passenger-airlines,4.0,23.0,46.0,78.0,AAL ALGT ALK DAL JBLU LUV SKYW UAL,2026-12-04.2
+2026-12-03,gics/industrials/trading-companies-distributors,4.0,23.0,59.0,51.0,AIT CNM DNOW DXPE FAST FERG MSM REZI URI WCC WSO,2026-12-04.2
+2026-12-03,gics/information-technology/communications-equipment,4.0,39.0,64.0,42.0,ANET ARLO CIEN CSCO DGII EXTR FFIV HLIT IDCC LITE MSI NTCT VIAV VSAT,2026-12-04.2
+2026-12-03,gics/real-estate/other-specialized-reits,4.0,51.0,48.0,72.0,EPR FCPT GLPI IRM LAMR OUT SAFE,2026-12-04.2
