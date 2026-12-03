@@ -1,0 +1,436 @@
+# ================================================================== v20: Theme Intelligence
+# Sub-theme rotation, Early Ignition Detector, daily rank history and coverage audit on top of the v18 taxonomy.
+# Goal: discover strength that is already visible in prices BEFORE a story is widely known. Nothing here predicts news.
+# Node RS = median RS rating (1-99, vs the whole universe, same formula as the app) of the node's stocks with data.
+# History: the last TI_H sessions are rebuilt every run from prices with TODAY's membership (reconstructed, so a stock
+# added to a theme later is counted in the past too). From now on every official close is also stored as it was
+# (research/taxonomy/intel/DATE.json and research/taxonomy/ignition.csv with the members of that day).
+TI_DIR = os.path.join(TAX_SNAP_DIR, "intel")
+TI_LOG = os.path.join(TAX_SNAP_DIR, "ignition.csv")
+TI_FLAGS = ["RS acceleration", "Rank acceleration", "Many stocks up together", "Volume rising",
+            "Strong on market down days", "Stronger than parent theme"]
+TI_FWD = [1, 3, 5, 10, 20]
+TI_INFO = {}
+
+
+def _yoy_strict(hist, back=0):
+    """Same as _yoy, but N/A when the year-ago quarter was zero or a loss (growth % is not meaningful)."""
+    n = len(hist)
+    j = n - 5 - back
+    if j < 0 or hist[j][1] <= 0:
+        return None
+    return _yoy(hist, back)
+
+
+_v20_tax_stock = _tax_stock
+
+
+def _tax_stock(df, c, h, l, v):
+    """v20 fix: Rev/EPS growth shown as N/A when the base quarter was a loss (was shown as -100 / +100)."""
+    out = _v20_tax_stock(df, c, h, l, v)
+    try:
+        st = df.drop_duplicates("ticker").set_index("ticker")
+        for t, x in out.items():
+            if t not in st.index:
+                continue
+            for col, key in (("rev_hist", "rg"), ("eps_hist", "eg")):
+                if col not in st.columns:
+                    continue
+                hh = _parse_hist(st.at[t, col])
+                g = _yoy_strict(hh) if hh else None
+                x[key] = None if g is None or g != g else round(float(g), 0)
+    except Exception as e:
+        print("v20 growth fix skipped:", repr(e))
+    return out
+
+
+def _ti_nanmed(M):
+    with np.errstate(all="ignore"):
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return np.nanmedian(M, axis=1) if M.shape[1] else np.full(M.shape[0], np.nan)
+
+
+def ti_compute(u, c, v, df, nodes):
+    import time as _t
+    t0 = _t.time()
+    if "QQQ" not in c.columns:
+        print("v20 intelligence: QQQ missing, skipped")
+        return None
+    uni = [t for t in dict.fromkeys(u.ticker) if t in c.columns]
+    want = sorted({t for n in nodes for t in n["m"] if t in c.columns} | {"QQQ"})
+    cols = list(dict.fromkeys(uni + want))
+    C = c[cols].astype(float)
+    V = v.reindex(columns=cols).astype(float)
+    RS = _th_rs_panel(C, uni)
+    Hn = len(RS)
+    sl = slice(len(C) - Hn, len(C))
+    R = C.pct_change()
+    rq = R["QQQ"]
+    ex = R.sub(rq, axis=0).where(rq < 0, axis=0)
+    with np.errstate(all="ignore"):
+        P = {"rs": RS.values,
+             "r5": (C / C.shift(5) - 1).values[sl],
+             "rv5": (V.rolling(5).mean() / V.rolling(50).mean().shift(5)).values[sl],
+             "ex10": ex.rolling(10, min_periods=3).mean().values[sl],
+             "h52": (C >= C.rolling(252, min_periods=200).max() * 0.9999).values[sl],
+             "hv": ((V >= V.rolling(252, min_periods=120).max()).rolling(5, min_periods=1).max() > 0).values[sl]}
+    A = C.values[sl]
+    ci = {t: i for i, t in enumerate(cols)}
+    last_ok = ~np.isnan(C.values[-1])
+    dates = [d.strftime("%Y-%m-%d") for d in C.index[sl]]
+    rec = {}
+    if RC.get("ok"):
+        rec = {t: RC["rec"]["rec"][j] for j, t in enumerate(RC["cols"]) if RC["liq"][j]}
+    st = df.drop_duplicates("ticker").set_index("ticker")
+    catf = {}
+    for t in st.index:
+        cat = st.at[t, "cat"] if "cat" in st.columns else None
+        ep = st.at[t, "ep_ago"] if "ep_ago" in st.columns else None
+        catf[t] = bool((isinstance(cat, str) and cat) or (ep == ep and ep is not None and ep <= 10))
+    S = {}
+    for n in nodes:
+        idx = [ci[t] for t in n["m"] if t in ci and last_ok[ci[t]]]
+        if len(idx) < 3:
+            continue
+        g = {}
+        g["nrs"] = _ti_nanmed(P["rs"][:, idx])
+        g["r5"] = _ti_nanmed(P["r5"][:, idx])
+        with np.errstate(all="ignore"):
+            r5 = P["r5"][:, idx]
+            g["up5"] = np.where((~np.isnan(r5)).sum(1) > 0, (r5 > 0).sum(1) / np.maximum(1, (~np.isnan(r5)).sum(1)), np.nan)
+        g["rv5"] = _ti_nanmed(P["rv5"][:, idx])
+        g["ex10"] = _ti_nanmed(P["ex10"][:, idx])
+        g["h52"] = P["h52"][:, idx].sum(1)
+        g["hv"] = P["hv"][:, idx].sum(1)
+        g["idx"] = idx
+        S[n["id"]] = g
+    by = {n["id"]: n for n in nodes}
+    # ranks per day within the same set and level
+    groups = {}
+    for i in S:
+        groups.setdefault((by[i]["set"], by[i]["level"]), []).append(i)
+    for key, ids in groups.items():
+        M = np.vstack([S[i]["nrs"] for i in ids])
+        rk = np.full(M.shape, np.nan)
+        for d in range(M.shape[1]):
+            col = M[:, d]
+            ok = ~np.isnan(col)
+            order = np.argsort(-np.where(ok, col, -1e9), kind="stable")
+            r = np.empty(len(col))
+            r[order] = np.arange(1, len(col) + 1)
+            rk[:, d] = np.where(ok, r, np.nan)
+        for q, i in enumerate(ids):
+            S[i]["rk"] = rk[q]
+            S[i]["of"] = len(ids)
+    # ignition bits per day
+    for i, g in S.items():
+        nrs, rk = g["nrs"], g["rk"]
+        mask = np.zeros(Hn, int)
+        par = S.get(by[i]["parent"]) if by[i]["parent"] else None
+        need = max(3, int(np.ceil(0.1 * g["of"])))
+        for d in range(10, Hn):
+            m = 0
+            d5 = nrs[d] - nrs[d - 5]
+            if d5 == d5 and d5 >= 3 and d5 > nrs[d - 5] - nrs[d - 10]:
+                m |= 1
+            if rk[d] == rk[d] and rk[d - 5] == rk[d - 5] and rk[d - 5] - rk[d] >= need:
+                m |= 2
+            if g["up5"][d] == g["up5"][d] and g["up5"][d] >= 0.6:
+                m |= 4
+            if g["rv5"][d] == g["rv5"][d] and g["rv5"][d] >= 1.2:
+                m |= 8
+            if g["ex10"][d] == g["ex10"][d] and g["ex10"][d] > 0:
+                m |= 16
+            if par is not None:
+                pd5 = par["nrs"][d] - par["nrs"][d - 5]
+                if g["r5"][d] == g["r5"][d] and par["r5"][d] == par["r5"][d] and g["r5"][d] > par["r5"][d] and d5 == d5 and pd5 == pd5 and d5 > pd5:
+                    m |= 32
+            mask[d] = m
+        g["mask"] = mask
+        g["cnt"] = np.array([bin(x).count("1") for x in mask])
+
+    def fwd(idx, d):
+        out = []
+        for k in TI_FWD:
+            if d + k < Hn:
+                with np.errstate(all="ignore"):
+                    r = A[d + k, idx] / A[d, idx] - 1
+                r = r[~np.isnan(r)]
+                out.append(round(float(np.median(r)) * 100, 2) if len(r) else None)
+            else:
+                out.append(None)
+        return out
+    ev = []
+    for i, g in S.items():
+        for d in range(11, Hn):
+            if g["cnt"][d] >= 4 and g["cnt"][d - 1] < 4:
+                f = fwd(g["idx"], d)
+                drk = (g["rk"][d] - g["rk"][d + 10]) if d + 10 < Hn and g["rk"][d + 10] == g["rk"][d + 10] else None
+                ev.append([i, d, int(g["cnt"][d]), int(g["mask"][d])] + f + [None if drk is None else int(drk)])
+    num = lambda x, k=1: None if x is None or x != x else round(float(x), k)
+    intel = {}
+    for i, g in S.items():
+        L = Hn - 1
+        mem = [t for t in by[i]["m"] if t in ci and last_ok[ci[t]]]
+        rr = [rec[t] for t in mem if t in rec and rec[t] == rec[t]]
+        intel[i] = {"rs": num(g["nrs"][L], 0), **{f"d{k}": num(g["nrs"][L] - g["nrs"][L - k], 0) for k in (1, 3, 5, 10, 20)},
+                    "rk": num(g["rk"][L], 0), "of": g["of"], "drk5": num(g["rk"][L - 5] - g["rk"][L], 0),
+                    "drk20": num(g["rk"][L - 20] - g["rk"][L], 0), "r5": num(g["r5"][L] * 100, 2), "up5": num(g["up5"][L], 2),
+                    "rv5": num(g["rv5"][L], 2), "ex10": num(g["ex10"][L] * 100, 2), "h52": int(g["h52"][L]), "hv": int(g["hv"][L]),
+                    "rec": num(np.median(rr), 0) if len(rr) >= 3 else None, "nrec": len(rr),
+                    "cat": sum(1 for t in mem if catf.get(t)), "mask": int(g["mask"][L]), "cnt": int(g["cnt"][L])}
+    hist = {i: [[None if x != x else int(round(x)) for x in g["nrs"]], [None if x != x else int(x) for x in g["rk"]],
+                [int(x) for x in g["mask"]]] for i, g in S.items()}
+    TI_INFO.update({"dates": dates, "S": S, "A": A, "ci": ci, "Hn": Hn})
+    print(f"v20 intelligence: {len(S)} nodes with >= 3 stocks, {len(ev)} reconstructed ignition events, "
+          f"{sum(1 for x in intel.values() if x['cnt'] >= 4)} igniting today ({_t.time() - t0:.0f}s)")
+    return {"intel": intel, "hist": hist, "ev": ev, "dates": dates}
+
+
+def _ti_live(I, nodes, c, asof, official, demo):
+    """Store today's intel + new ignition events (with that day's members); follow-through of stored live events."""
+    by = {n["id"]: n for n in nodes}
+    if official and not demo:
+        try:
+            os.makedirs(TI_DIR, exist_ok=True)
+            with open(os.path.join(TI_DIR, asof + ".json"), "w") as f:
+                json.dump(clean({"date": asof, "ver": (TAX or {}).get("version"), "hash": (TAX or {}).get("_hash"),
+                                 "flags": TI_FLAGS, "nodes": I["intel"]}), f, separators=(",", ":"))
+            old = pd.read_csv(TI_LOG) if os.path.exists(TI_LOG) else pd.DataFrame(columns=["date"])
+            if not (old["date"].astype(str) == asof).any():
+                rows = []
+                for i, x in I["intel"].items():
+                    h = I["hist"][i][2]
+                    prev = bin(h[-2]).count("1") if len(h) > 1 else 0
+                    if x["cnt"] >= 4 and prev < 4:
+                        rows.append({"date": asof, "node": i, "cnt": x["cnt"], "mask": x["mask"], "rs": x["rs"], "rk": x["rk"],
+                                     "members": " ".join(by[i]["m"]), "tax_ver": (TAX or {}).get("version")})
+                if rows:
+                    pd.concat([old, pd.DataFrame(rows)], ignore_index=True).to_csv(TI_LOG, index=False)
+        except Exception as e:
+            print("v20 live log not saved:", repr(e))
+    live = []
+    try:
+        if os.path.exists(TI_LOG):
+            L = pd.read_csv(TI_LOG)
+            pos = {d.strftime("%Y-%m-%d"): k for k, d in enumerate(c.index)}
+            Cv = c.astype(float)
+            N = len(c)
+            for _, r in L.tail(300).iterrows():
+                k = pos.get(str(r["date"]))
+                mem = [t for t in str(r["members"]).split() if t in Cv.columns]
+                f = []
+                for h in TI_FWD:
+                    if k is None or k + h >= N or not mem:
+                        f.append(None)
+                        continue
+                    x = (Cv[mem].iloc[k + h] / Cv[mem].iloc[k] - 1).dropna()
+                    f.append(round(float(x.median()) * 100, 2) if len(x) else None)
+                live.append([str(r["node"]), str(r["date"]), int(r["cnt"]), int(r["mask"])] + f)
+    except Exception as e:
+        print("v20 live follow-through skipped:", repr(e))
+    return live
+
+
+_v20_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v20_build(u, o, h, l, c, v, themes, demo)
+    try:
+        if TAX is None:
+            return df, gdf, path
+        nodes = _tax_nodes(u)
+        I = ti_compute(u, c, v, df, nodes)
+        if I is None:
+            return df, gdf, path
+        asof = c.index[-1].strftime("%Y-%m-%d")
+        official = (not demo) and bar_status(c.index[-1]) == "official"
+        live = _ti_live(I, nodes, c, asof, official, demo)
+        p = os.path.join(OUT_DIR, "th", "tax.json")
+        J = json.load(open(p))
+        ly = {n["id"]: n.get("layer") for n in TAX.get("nodes", [])}
+        for n in J["nodes"]:
+            n["i"] = I["intel"].get(n["id"])
+            if ly.get(n["id"]):
+                n["ly"] = ly[n["id"]]
+        J["flags"] = TI_FLAGS
+        J["layers"] = TAX.get("layers", [])
+        with open(p, "w") as f:
+            json.dump(clean(J), f, separators=(",", ":"))
+        with open(os.path.join(OUT_DIR, "th", "txi.json"), "w") as f:
+            json.dump(clean({"d": I["dates"], "flags": TI_FLAGS, "fwd": TI_FWD, "h": I["hist"], "ev": I["ev"], "live": live}), f,
+                      separators=(",", ":"))
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "function page(" in html and "#pg-more" in html and "RENDER.tx=" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + V20_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+        else:
+            print("v20 Theme Intelligence skipped: v18 Theme Explorer not present")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("v20 Theme Intelligence failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+# v18 page text: relevance grades P / D / I and "Mega Theme" for the top level
+for _a, _b in [
+    ("function txRel(t,id){const J=TX.j,r=J.rel||{};let n=J.by[id];while(n){const g=r[t+'|'+n.id];if(g)return g;n=n.p?J.by[n.p]:null}return {g:'U'}}",
+     "function txRel(t,id){const J=TX.j,r=J.rel||{};let n=J.by[id];while(n){const g=r[t+'|'+n.id];if(g)return g;n=n.p?J.by[n.p]:null}"
+     "const pre=t+'|'+id+'/',o={P:0,D:1,I:2};let best=null;for(const k in r)if(k.startsWith(pre)&&(!best||(o[r[k].g]??9)<(o[best.g]??9)))best=r[k];return best||{g:'U'}}"),
+    ("const TXL={ecosystem:'Ecosystem',", "const TXL={ecosystem:'Mega Theme',"),
+    ("<td title=\"${thE((rl.why||'Unverified: no evidence recorded yet')+(rl.src?' · '+rl.src:''))}\">${thE(rl.g)}</td>",
+     "<td title=\"${thE((J.scale[rl.g]||'')+(rl.why?' · '+rl.why:'')+(rl.src?' · basis: '+rl.src:''))}\"><span style=\"color:${{P:'#34c27a',D:'#5b9cf0',I:'#e0a43a'}[rl.g]||'#8a8f98'};font-weight:700\">${thE(rl.g)}</span>${rl.src&&/claude/i.test(rl.src)?'<sup class=\"mut\">c</sup>':''}</td>"),
+    ("Every membership is U until a reason and a source are recorded.",
+     "<sup>c</sup> = classified by Claude from general knowledge of the company's business (not yet checked against filings — verify before relying on it). U = not classified."),
+]:
+    if _a in V18_JS:
+        V18_JS = V18_JS.replace(_a, _b)
+    else:
+        print("v20 text patch not applied:", _a[:50])
+
+
+def _ti_suffix_relevance():
+    """taxonomy.json members may carry a relevance suffix (CRWD:P / :D / :I). Strip it from the member list and record
+    it as relevance (source: Claude's first-pass classification) unless 'relevance' already has an entry with evidence."""
+    global TAX_TICKERS
+    if not TAX:
+        return
+    rel = TAX.setdefault("relevance", {})
+    for n in TAX.get("nodes", []):
+        mem = []
+        for m in n.get("members", []):
+            t, _, g = m.partition(":")
+            t = t.strip()
+            if not t:
+                continue
+            mem.append(t)
+            g = g.strip().upper()
+            key = f"{t}|{n['id']}"
+            if g in ("P", "D", "I") and key not in rel:
+                rel[key] = {"g": g, "src": "Claude first-pass classification (general knowledge to Jun 2026), not checked against filings"}
+        n["members"] = list(dict.fromkeys(mem))
+    for k, x in list(rel.items()):
+        if isinstance(x, str):
+            rel[k] = {"g": x.upper()}
+    TAX_TICKERS = sorted({t for n in TAX.get("nodes", []) for t in n["members"]})
+
+
+_ti_suffix_relevance()
+
+
+V20_JS = r"""
+/* ================= v20: Theme Intelligence (sub-theme rotation, early ignition, history, coverage audit) =================
+Node RS = median RS rating (1-99) of the node's stocks with data. Ranks are within the same set and level.
+Ignition flags are price/volume facts from the last close; they are not forecasts and not buy signals.
+History (th/txi.json) is rebuilt from prices with today's membership (reconstructed). */
+var TI={h:null,ld:null,tab:LS.get('ti_tab','all'),set:'cur',lv:LS.get('ti_lv','sub'),sk:'cnt',sd:-1,ev:null};
+async function tiLoad(){if(TI.h)return TI.h;if(!TI.ld)TI.ld=fetch('th/txi.json',{cache:'no-cache'}).then(r=>r.ok?r.json():null).catch(()=>null).then(j=>TI.h=j);return TI.ld}
+const tiF=(v,d=0,s)=>v==null||!isFinite(v)?'<span class="mut">–</span>':`<span class="${s?(v>0?'up':v<0?'dn':''):''}">${s&&v>0?'+':''}${(+v).toFixed(d)}</span>`;
+const tiIcons=['⤴','🏁','👥','📊','🛡','⬆'];
+function tiFlags(m,J,full){const F=(J&&J.flags)||[];return F.map((f,i)=>(m>>i)&1?(full?`<span class="chip" style="padding:1px 6px;font-size:10px">✓ ${f}</span>`:`<span title="${f}">${tiIcons[i]}</span>`):(full?`<span class="chip mut" style="padding:1px 6px;font-size:10px;opacity:.5">✗ ${f}</span>`:'')).join(full?' ':'')}
+function tiCols(){return [['name','Group',n=>n.name],['cnt','Ignition',n=>n.i.cnt],['rs','RS',n=>n.i.rs],['d1','Δ1D',n=>n.i.d1],['d3','Δ3D',n=>n.i.d3],['d5','Δ5D',n=>n.i.d5],['d10','Δ10D',n=>n.i.d10],['d20','Δ20D',n=>n.i.d20],
+  ['rk','Rank',n=>n.i.rk==null?null:-n.i.rk],['drk5','Rank Δ5D',n=>n.i.drk5],['drk20','Rank Δ20D',n=>n.i.drk20],['r5','Med 5D',n=>n.i.r5],['b50','>SMA50',n=>n.a?n.a.p50:null],['hv','HVE/HV1',n=>n.i.hv],
+  ['rv5','Vol exp',n=>n.i.rv5],['h52','52W high',n=>n.i.h52],['ex10','Red-day',n=>n.i.ex10],['rec','Recovery',n=>n.i.rec],['cat','Catalyst',n=>n.i.cat]]}
+RENDER.txs=async()=>{const b=$('#txs-body');b.innerHTML='<p class="mut">Loading…</p>';const J=await txLoad();if(!J){b.innerHTML='<p class="dn">Data unavailable.</p>';return}
+  let L=J.nodes.filter(n=>n.set===TI.set&&n.lv===TI.lv&&n.i);const all=L.length;
+  if(TI.tab==='em')L=L.filter(n=>n.i.cnt>=4);if(TI.tab==='cl')L=L.filter(n=>n.i.drk5!=null);
+  const C=tiCols(),col=C.find(c=>c[0]===TI.sk)||C[1];const key=TI.tab==='cl'&&TI.sk==='cnt'?(n=>(n.i.drk5??-99)*1000+(n.i.d5??0)):col[2];
+  L.sort((p,q)=>{const x=key(p),y=key(q);if(typeof x==='string')return String(x).localeCompare(y)*TI.sd;return ((x??-1e9)-(y??-1e9))*TI.sd||((q.i.d5??-99)-(p.i.d5??-99))});
+  const seg=(k,arr,cur)=>`<div class="seg" style="margin:3px 0;flex-wrap:wrap">${arr.map(([v,l])=>`<button data-${k}="${v}" class="${cur===v?'on':''}">${l}</button>`).join('')}</div>`;
+  const nm=n=>{const p=n.p?J.by[n.p]:null;return `<a href="#" data-tx="${thE(n.id)}"><b>${thE(n.name)}</b></a>${p?`<div class="mut" style="font-size:10px">${thE(p.name)}</div>`:''}`};
+  b.innerHTML=`${txUpd()}${seg('tst',[['cur','Curated'],['gics','GICS']],TI.set)}${seg('tlv',TXLV.filter(l=>J.nodes.some(n=>n.set===TI.set&&n.lv===l&&n.i)).map(l=>[l,TXL[l]]),TI.lv)}
+   ${seg('ttb',[['all','All ('+all+')'],['em','⚡ Emerging'],['cl','🧗 Top Climbers']],TI.tab)}
+   <div class="tr-m">${TI.tab==='em'?'Emerging = at least 4 of 6 ignition flags on the last close. "No catalyst found" = no member has a keyword-tagged headline or EP in 10 sessions — strength that may be appearing before the news.':TI.tab==='cl'?'Top Climbers = biggest rank improvement over 5 sessions (then RS change).':'Every group with ≥ 3 stocks with data. Tap a column to sort.'} Icons: ${(J.flags||[]).map((f,i)=>tiIcons[i]+' '+f).join(' · ')}</div>
+   <div style="overflow-x:auto"><table><tr>${C.map(c=>`<th data-tsk="${c[0]}" style="cursor:pointer;white-space:nowrap">${c[1]}${TI.sk===c[0]?(TI.sd<0?'▼':'▲'):''}</th>`).join('')}<th>n</th></tr>
+   ${L.map(n=>{const x=n.i;return `<tr><td style="min-width:130px">${nm(n)}</td><td style="white-space:nowrap"><b>${x.cnt}/6</b> ${tiFlags(x.mask,J)}</td><td><b>${x.rs??'–'}</b></td>
+     ${['d1','d3','d5','d10','d20'].map(k=>`<td>${tiF(x[k],0,1)}</td>`).join('')}<td>${x.rk??'–'}<span class="mut" style="font-size:10px">/${x.of}</span></td><td>${tiF(x.drk5,0,1)}</td><td>${tiF(x.drk20,0,1)}</td>
+     <td>${x.r5==null?'–':rcP(x.r5)}</td><td>${n.a?Math.round(n.a.p50*100)+'%':'–'}</td><td>${x.hv}</td><td>${tiF(x.rv5,2)}${x.rv5!=null?'×':''}</td><td>${x.h52}</td><td>${x.ex10==null?'–':rcP(x.ex10,2)}</td>
+     <td>${x.rec==null?'<span class="mut">N/A</span>':x.rec}</td><td>${x.cat?x.cat:'<span class="mut" title="No member has a keyword-tagged headline or an EP in the last 10 sessions">none found</span>'}</td><td>${n.nd}</td></tr>`}).join('')||`<tr><td colspan="20" class="mut">No group matches.</td></tr>`}</table></div>
+   ${tiFormula(J)}`;
+  b.querySelectorAll('[data-tst],[data-tlv],[data-ttb]').forEach(e=>e.onclick=()=>{if(e.dataset.tst){TI.set=e.dataset.tst;if(TI.set==='gics'&&!['ecosystem','theme'].includes(TI.lv))TI.lv='theme'}
+    if(e.dataset.tlv){TI.lv=e.dataset.tlv;LS.set('ti_lv',TI.lv)}if(e.dataset.ttb){TI.tab=e.dataset.ttb;LS.set('ti_tab',TI.tab);TI.sk='cnt';TI.sd=-1}RENDER.txs()});
+  b.querySelectorAll('[data-tsk]').forEach(e=>e.onclick=()=>{const k=e.dataset.tsk;if(TI.sk===k)TI.sd*=-1;else{TI.sk=k;TI.sd=-1}RENDER.txs()});txWire(b)};
+function tiFormula(J){return `<details style="margin-top:10px"><summary class="mut">Definitions</summary><div class="mut" style="font-size:12px;line-height:1.5">
+ <b>RS</b> = median RS rating (1–99 vs the whole universe; 40% 3M + 20% each 6M, 9M, 12M return) of the group's stocks with data · <b>ΔnD</b> = change of that median over n sessions · <b>Rank</b> = by RS within the same set and level · <b>Rank Δ</b> = places gained.<br>
+ <b>Med 5D</b> = median 5-session return · <b>Vol exp</b> = median of (5-session avg volume ÷ the 50-session avg before it) · <b>Red-day</b> = median of each stock's average excess return over QQQ on QQQ down days in the last 10 sessions (≥ 3 down days) · <b>Recovery</b> = median Recovery % in the default correction window (Recovery Radar, liquid stocks, ≥ 3) · <b>Catalyst</b> = members with a keyword-tagged Yahoo headline or an EP in 10 sessions (unverified).<br>
+ <b>Ignition flags</b> (last close): ⤴ RS acceleration = RS up ≥ 3 in 5 sessions and faster than the 5 sessions before · 🏁 Rank acceleration = up ≥ max(3, 10% of groups) places in 5 sessions · 👥 ≥ 60% of members up over 5 sessions · 📊 Vol exp ≥ 1.2× · 🛡 Red-day excess &gt; 0 · ⬆ 5-session median return and RS change both beat the parent theme.<br>
+ History and the event study use today's membership for past days (reconstructed). Groups need ≥ 3 stocks with data. Heuristic research tool, not backtested.</div></details>`}
+
+/* ---------- node page: intelligence block, pre-news lookback, demand footprints ---------- */
+async function tiNode(){const b=$('#tx-body');const J=TX.j;const n=J&&J.by[TX.sel];if(!b||!n)return;const H=await tiLoad();const x=n.i;
+  const box=el('div',{id:'tinode'});box.style.margin='10px 0';
+  if(!x){box.innerHTML='<div class="tr-m">Theme intelligence: Insufficient Data (fewer than 3 stocks with data).</div>'}
+  else{const h=H&&H.h[n.id],p=n.p&&H?H.h[n.p]:null;
+    box.innerHTML=`<h3 style="font-size:15px;margin:6px 0 4px">⚡ Intelligence</h3>
+     <div class="tr-m">RS <b>${x.rs}</b> · Δ1D ${tiF(x.d1,0,1)} · Δ5D ${tiF(x.d5,0,1)} · Δ20D ${tiF(x.d20,0,1)} · rank ${x.rk}/${x.of} (5D ${tiF(x.drk5,0,1)}, 20D ${tiF(x.drk20,0,1)}) · vol exp ${tiF(x.rv5,2)}× · 52W highs ${x.h52} · HVE/HV1 ${x.hv} · red-day ${x.ex10==null?'–':rcP(x.ex10,2)} · recovery ${x.rec??'N/A'}</div>
+     <div style="margin:4px 0"><b>${x.cnt}/6 ignition flags</b> ${tiFlags(x.mask,J,1)}</div>
+     ${x.cnt>=4&&!x.cat?'<div class="tr-m" style="color:#34c27a">No catalyst headline found among members — strength may be appearing before the news (not verified).</div>':''}
+     ${h?`<div id="tich"></div>`:''}
+     ${h?`<h4 style="margin:10px 0 4px">🔍 Before the news: what did the system see?</h4>
+     <div class="ctl">News date <input type="date" id="tind" min="${H.d[0]}" max="${H.d[H.d.length-1]}" value="${TI.nd||H.d[H.d.length-1]}"><button class="chip" id="tigo">Look back</button></div><div id="tilb"></div>
+     <div id="tiev"></div>`:'<div class="tr-m">History unavailable (th/txi.json could not be loaded).</div>'}`}
+  const first=b.querySelector('h3');if(first)first.before(box);else b.append(box);
+  if(x&&H&&H.h[n.id]){const h=H.h[n.id],p=n.p?H.h[n.p]:null,ser=[{v:h[0],c:'#34c27a',n:'RS '+n.name.slice(0,18)}];if(p)ser.push({v:p[0],c:'#8a8f98',n:'Parent '+J.by[n.p].name.slice(0,14)});
+    $('#tich').innerHTML=thLine(ser,{f:v=>v.toFixed(0),w:340,h:140})+`<div class="tr-m">Group RS (median member RS) over ${H.d.length} sessions, ${H.d[0]} → ${H.d[H.d.length-1]} · reconstructed with today's members.</div>`;
+    const lb=()=>{const dd=$('#tind').value;TI.nd=dd;let k=-1;for(let i=H.d.length-1;i>=0;i--)if(H.d[i]<dd){k=i;break}
+      if(k<0){$('#tilb').innerHTML='<p class="mut">Date is before the stored history.</p>';return}
+      $('#tilb').innerHTML=`<div style="overflow-x:auto"><table><tr><th>Before news</th><th>Date</th><th>RS</th><th>Rank</th><th>Flags</th></tr>${[1,3,5,10,20].map(o=>{const i=k-o+1;if(i<0)return '';
+        return `<tr><td style="white-space:nowrap">${o} session${o>1?'s':''}</td><td style="white-space:nowrap">${H.d[i]}</td><td>${h[0][i]??'–'}</td><td>${h[1][i]??'–'}/${x.of}</td><td style="white-space:nowrap">${bin(h[2][i])}/6 ${tiFlags(h[2][i],J)}</td></tr>`}).join('')}</table></div>
+        <div class="tr-m">"1 session" = the last close before the news date. Compare with RS ${h[0][H.d.length-1]}, rank ${h[1][H.d.length-1]} today.</div>`};
+    $('#tigo').onclick=lb;lb();
+    const E=(H.ev||[]).filter(e=>e[0]===n.id),Lv=(H.live||[]).filter(e=>e[0]===n.id);const fw=H.fwd||[1,3,5,10,20];
+    const row=(lab,d,c,f)=>`<tr><td style="white-space:nowrap">${lab}</td><td>${c}/6</td>${f.map(v=>`<td>${v==null?'<span class="mut">pending</span>':rcP(v)}</td>`).join('')}<td>${f[3]==null?'<span class="mut">pending</span>':f[3]>0?'<span class="up">follow-through</span>':'<span class="dn">no follow-through</span>'}</td></tr>`;
+    $('#tiev').innerHTML=(E.length||Lv.length)?`<h4 style="margin:10px 0 4px">Ignition history (first day with ≥ 4 flags) and what followed</h4><div style="overflow-x:auto"><table><tr><th>Date</th><th>Flags</th>${fw.map(k=>`<th>D${k}</th>`).join('')}<th>D10 result</th></tr>
+      ${Lv.map(e=>row(e[1]+' <span class="mut">live</span>',0,e[2],e.slice(4,9))).join('')}${E.map(e=>row(H.d[e[1]]+' <span class="mut">recon.</span>',0,e[2],e.slice(4,9))).join('')}</table></div>
+      <div class="tr-m">Dn = median member return n sessions after the signal close. Failures are kept on purpose. "recon." events use today's membership; "live" events use the members stored that day.</div>`:'<div class="tr-m">No ignition event (≥ 4 flags) in the stored history.</div>'}
+  // demand footprints + edge for every member
+  const SM={};for(const s of D.stocks)SM[s.ticker]=s;const mem=n.m.filter(t=>SM[t]).map(t=>SM[t]).sort((p,q)=>(q.demand??-1)-(p.demand??-1));
+  if(mem.length)b.insertAdjacentHTML('beforeend',`<h3 style="font-size:15px;margin:14px 0 4px">Demand footprints & Contextual Edge (${mem.length})</h3><div style="overflow-x:auto"><table><tr><th>Stock</th><th>Edge</th><th>Rule</th><th>Demand</th><th>HV (5D)</th><th>RVOL</th><th>U/D vol 50D</th><th>Close loc.</th><th>Down-day RS</th><th>Gap %</th></tr>
+   ${mem.map(s=>`<tr><td><b>${thE(s.ticker)}</b></td><td>${s.e_grade?`<span class="eg ${typeof gCls==='function'?gCls(s.e_grade):''}">${s.e_grade}</span> ${s.e_score??''}`:'<span class="mut">N/A</span>'}</td><td>${s.e_perm?`<span class="prm ${typeof pCls==='function'?pCls(s.e_perm):''}" style="font-size:10px">${s.e_perm}</span>`:'–'}</td>
+     <td>${s.demand??'–'}</td><td>${s.hvipo?'HVIPO':s.hve?'HVE':s.hv1?'HV1':''}</td><td>${tiF(s.rvol20,2)}</td><td>${tiF(s.ud_vol50,2)}</td><td>${tiF(s.clv,2)}</td><td>${tiF(s.ddrs,2,1)}</td><td>${tiF(s.gap_pct,1,1)}</td></tr>`).join('')}</table></div>
+   <div class="tr-m">Edge = existing Contextual Edge Score grade · Demand = existing Demand Score (0–100) · HV = HVE / HV1 in the last 5 sessions · Close loc. = where the day closed in its range (1 = high) · Down-day RS from the Demand Radar.</div>`)}
+const bin=m=>{let c=0;while(m){c+=m&1;m>>=1}return c};
+
+/* ---------- coverage audit ---------- */
+RENDER.txa=async()=>{const b=$('#txa-body');b.innerHTML='<p class="mut">Loading…</p>';const J=await txLoad();if(!J){b.innerHTML='<p class="dn">Data unavailable.</p>';return}
+  const cur=J.nodes.filter(n=>n.set==='cur'),rel=J.rel||{},tk=J.tk;const own=new Set(cur.flatMap(n=>n.m));
+  const pc=(a,k)=>a.length?Math.round(100*a.filter(k).length/a.length)+'%':'–';
+  const graded=t=>Object.keys(rel).some(k=>k.startsWith(t+'|'));
+  const megas=cur.filter(n=>n.lv==='ecosystem'),LY=J.layers||[];
+  const lay=m=>{const ds=cur.filter(n=>n.id.startsWith(m.id+'/')&&n.ly);const o={};for(const l of LY)o[l]=ds.filter(n=>n.ly===l);return o};
+  const SM={};for(const s of D.stocks)SM[s.ticker]=s;
+  const un=D.stocks.filter(s=>LIQ(s)&&s.RS>=85&&!own.has(s.ticker)).sort((a,c)=>c.RS-a.RS);const byI={};for(const s of un)(byI[s.industry||'Other']=byI[s.industry||'Other']||[]).push(s);
+  const nodes=cur.filter(n=>n.lv!=='ecosystem').sort((a,c)=>a.id.localeCompare(c.id));
+  b.innerHTML=`${txUpd()}<div class="tr-m">${cur.length} curated groups · ${own.size} stocks · price data for ${[...own].filter(t=>tk[t]).length} · relevance classified for ${[...own].filter(graded).length}. Checks the database against real data; it does not invent members.</div>
+   <h3 style="font-size:15px;margin:12px 0 4px">Value-chain coverage by Mega Theme</h3><div class="tr-m">Groups tagged with each layer (number of stocks). Empty = no group for that layer yet — not every layer applies to every theme.</div>
+   <div style="overflow-x:auto"><table><tr><th>Mega Theme</th>${LY.map(l=>`<th style="font-size:10px">${thE(l)}</th>`).join('')}</tr>${megas.map(m=>{const o=lay(m);return `<tr><td><a href="#" data-tx="${thE(m.id)}"><b>${thE(m.name)}</b></a></td>${LY.map(l=>`<td style="text-align:center">${o[l].length?`<span title="${thE(o[l].map(x=>x.name).join(', '))}">${o[l].length} <span class="mut">(${new Set(o[l].flatMap(x=>x.m)).size})</span></span>`:'<span class="mut">·</span>'}</td>`).join('')}</tr>`}).join('')}</table></div>
+   <h3 style="font-size:15px;margin:12px 0 4px">Data completeness per group</h3><div style="overflow-x:auto"><table><tr><th>Group</th><th>Level</th><th>Stocks</th><th>With price</th><th>RS</th><th>MCap</th><th>Float</th><th>Rev g</th><th>EPS g</th><th>Classified</th><th>Status</th></tr>
+   ${nodes.map(n=>{const a=n.m,x=a.map(t=>tk[t]).filter(Boolean);return `<tr><td><a href="#" data-tx="${thE(n.id)}">${thE(n.name)}</a></td><td class="mut" style="font-size:10px">${TXL[n.lv]}</td><td>${a.length}</td><td>${x.length}</td><td>${pc(x,y=>y.rs!=null)}</td><td>${pc(x,y=>y.mc!=null)}</td><td>${pc(x,y=>y.fl!=null)}</td><td>${pc(x,y=>y.rg!=null)}</td><td>${pc(x,y=>y.eg!=null)}</td><td>${pc(a,t=>txRel(t,n.id).g!=='U')}</td>
+     <td>${x.length<3?'<span class="dn">Insufficient (&lt;3)</span>':a.length-x.length?`<span style="color:#e0a43a">${a.length-x.length} missing</span>`:'<span class="up">OK</span>'}</td></tr>`}).join('')}</table></div>
+   <h3 style="font-size:15px;margin:12px 0 4px">Strong stocks not in any curated group (${un.length})</h3><div class="tr-m">Liquid, RS ≥ 85, not assigned. Review the company's actual business before adding it to taxonomy.json — nothing is assigned automatically.</div>
+   ${Object.entries(byI).sort((a,c)=>c[1].length-a[1].length).map(([i,a])=>`<div style="margin:4px 0"><b>${thE(i)}</b> <span class="mut">(${a.length})</span>: ${a.map(s=>`${thE(s.ticker)} <span class="mut">${s.RS}</span>`).join(', ')}</div>`).join('')||'<p class="mut">None.</p>'}
+   <h3 style="font-size:15px;margin:12px 0 4px">Tickers without price data</h3><div class="tr-m">${[...own].filter(t=>!tk[t]).map(thE).join(', ')||'None'} — possibly delisted, renamed, or not on Yahoo.</div>`;txWire(b)};
+
+(function(){try{page('txs','📈 Sub-theme Rotation');page('txa','🧾 Theme Coverage Audit');
+  const g=document.querySelector('#pg-more .mgrid');if(g){const mk=(id,t,s)=>{const x=el('button',{className:'mbtn'},t+'<small>'+s+'</small>');x.style.borderColor='#5b9cf0';x.onclick=()=>openPg(id);return x};
+    g.prepend(mk('txa','🧾 Coverage Audit','missing groups · data completeness'));g.prepend(mk('txs','📈 Sub-theme Rotation','RS change · rank change · ⚡ Emerging · 🧗 Climbers'))}
+  const _R=RENDER.tx;RENDER.tx=async()=>{await _R();try{await tiNode()}catch(e){console.error('tiNode',e)}};
+  if(typeof txHome==='function'){const _h=txHome;txHome=async function(){await _h();const r=document.querySelector('#txhome .row');const J=TX.j;if(!r||!J||r.querySelector('#tiem'))return;
+    const em=J.nodes.filter(n=>n.set==='cur'&&n.i&&n.i.cnt>=4).length;
+    const a=el('button',{className:'chip',id:'tirot'},'📈 Sub-theme Rotation');a.onclick=()=>{TI.tab='all';openPg('txs')};
+    const c=el('button',{className:'chip',id:'tiem'},`⚡ ${em} emerging`);c.onclick=()=>{TI.tab='em';TI.sk='cnt';TI.sd=-1;openPg('txs')};r.append(a,c)};setTimeout(()=>txHome(),450)}
+}catch(e){console.error('Theme Intelligence',e)}})();
+"""
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
