@@ -1,0 +1,42 @@
+# ================================================================== v17: Theme Lab card on Home
+V17_JS = r"""
+/* ================= v17: Theme Lab summary card on Home (top 5 by Ignition Score) ================= */
+function thHome(){const box=$('#thhome');if(!box)return;if(typeof D16==='undefined'||!D16.ok){box.remove();return}
+  if(!THR.f){box.innerHTML='<h2 style="margin:0">🔥 Theme Lab</h2><div class="tr-m">Loading theme scores…</div>';thLoad().then(f=>{if(f)thHome();else box.innerHTML='<h2 style="margin:0">🔥 Theme Lab</h2><div class="tr-m">Theme data could not be loaded. Tap More → Theme Lab to retry.</div>'});return}
+  const R=thAll(THR.f).filter(r=>r.T&&r.T.ok).sort((a,b)=>b.T.score-a.T.score).slice(0,5),nNew=((D16.disc||{}).groups||[]).filter(g=>g.new).length;
+  box.innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><h2 style="margin:0">🔥 Theme Lab</h2><button class="chip" id="thhall">All themes →</button></div>
+   <div class="tr-m">Close ${thE(THR.f.d[THR.f.W-1])} · top 5 by Ignition Score (heuristic, not backtested) · tap a theme for details</div>
+   ${R.map((r,i)=>{const T=r.T;return `<div class="thc" data-thh="${thE(r.name)}" style="padding:8px 10px;margin:6px 0"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><div style="min-width:0"><b>${i+1}. ${thE(r.name)}</b>${r.etf?' <span class="mut">ETF</span>':''} ${thPh(r.ph)}
+     <div class="mut" style="font-size:11px;margin-top:2px">1D <span class="${pc(T.a1)}">${thP(T.a1)}</span> · 5D <span class="${pc(T.a5)}">${thP(T.a5)}</span> · 20D <span class="${pc(T.a20)}">${thP(T.a20)}</span> · ${thN(T.a50*100)}% &gt;SMA50${r.dr?` · <span class="${r.dr>0?'up':'dn'}">${r.dr>0?'▲':'▼'}${Math.abs(r.dr)}</span>`:''}</div></div>
+     <div style="text-align:right;white-space:nowrap">${thSc(r)}</div></div><div class="thb" style="margin-top:5px"><i style="width:${T.score}%"></i></div></div>`}).join('')||'<p class="mut">No theme has enough data for a score.</p>'}
+   ${nNew?`<div class="tr-m" style="margin-top:4px;cursor:pointer" id="thhdisc">🆕 ${nNew} Potential Emerging Theme${nNew>1?'s':''} found today · tap to review</div>`:''}`;
+  box.querySelectorAll('[data-thh]').forEach(e=>e.onclick=()=>{THR.sel=e.dataset.thh;openPg('thr')});
+  $('#thhall').onclick=()=>{THR.sel=null;THR.tab='rank';openPg('thr')};const d=$('#thhdisc');if(d)d.onclick=()=>{THR.sel=null;THR.tab='disc';openPg('thr')}}
+(function(){try{const box=el('div',{className:'card',id:'thhome'});box.style.padding='12px';const tr=$('#trbox');if(tr)tr.before(box);else $('#pg-home').prepend(box);
+  setTimeout(thHome,300);const _sv=thSaveThemes;thSaveThemes=function(t){_sv(t);thHome()}}catch(e){console.error('Theme Lab home',e)}})();
+"""
+
+_v17_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v17_build(u, o, h, l, c, v, themes, demo)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "var D16=" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + V17_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+        else:
+            print("v17 Theme Lab home card skipped: Theme Lab not present")
+    except Exception as e:
+        print("v17 Theme Lab home card failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
