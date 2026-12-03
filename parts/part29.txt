@@ -1,0 +1,214 @@
+# ================================================================== v7: Portfolio / Trading Journal support files
+# Only PUBLIC market data is written here (prices, archived scanner snapshots, Edge Score history).
+# The portfolio and journal live only in the user's browser (IndexedDB) and are never sent to this repository.
+PX_DAYS = 400
+PX_DIR = os.path.join(OUT_DIR, "px")
+
+
+def _px_name(t):
+    return "".join(ch if ch.isalnum() or ch in "-." else "_" for ch in str(t))
+
+
+def write_px(o, h, l, c, tickers):
+    """px/_d.json = trading dates; px/TICKER.json = split/dividend-adjusted daily OHLC aligned to those dates."""
+    os.makedirs(PX_DIR, exist_ok=True)
+    idx = c.index[-PX_DAYS:]
+    with open(os.path.join(PX_DIR, "_d.json"), "w") as f:
+        json.dump([x.strftime("%Y-%m-%d") for x in idx], f)
+
+    def r(s):
+        out = []
+        for v in s.values:
+            if v != v:
+                out.append(None)
+            else:
+                out.append(round(float(v), 4 if abs(v) < 1 else 2))
+        return out
+    n = 0
+    for t in dict.fromkeys(tickers):
+        if t not in c:
+            continue
+        cc = c[t].iloc[-PX_DAYS:]
+        if cc.notna().sum() < 5:
+            continue
+        with open(os.path.join(PX_DIR, _px_name(t) + ".json"), "w") as f:
+            json.dump({"o": r(o[t].iloc[-PX_DAYS:]), "h": r(h[t].iloc[-PX_DAYS:]), "l": r(l[t].iloc[-PX_DAYS:]), "c": r(cc)},
+                      f, separators=(",", ":"))
+        n += 1
+    return n
+
+
+def write_edge_hist():
+    """hist/edge/DATE.json - Edge Score per stock as stored that day (live or reconstructed price-only)."""
+    d = os.path.join(OUT_DIR, "hist", "edge")
+    os.makedirs(d, exist_ok=True)
+    idx = []
+    if not os.path.isdir(SCORE_DIR):
+        return idx
+    for fn in sorted(os.listdir(SCORE_DIR)):
+        if not fn.endswith(".csv.gz"):
+            continue
+        try:
+            s = pd.read_csv(os.path.join(SCORE_DIR, fn), usecols=["ticker", "source", "score", "grade", "coverage", "complete"])
+        except Exception as e:
+            print("edge hist skipped", fn, repr(e))
+            continue
+        day = fn[:10]
+        src = str(s.source.iloc[0]) if len(s) else ""
+        out = {}
+        for t, sc, g, cv, cp in s[["ticker", "score", "grade", "coverage", "complete"]].itertuples(index=False):
+            if sc == sc:
+                out[t] = [int(round(sc)), g if isinstance(g, str) else None, int(round(cv * 100)), 1 if bool(cp) else 0]
+        with open(os.path.join(d, day + ".json"), "w") as f:
+            json.dump({"date": day, "source": src, "version": EDGE_VERSION, "s": out}, f, separators=(",", ":"))
+        idx.append([day, src])
+    with open(os.path.join(d, "index.json"), "w") as f:
+        json.dump(idx, f)
+    return idx
+
+
+# daily archive records keep a few more point-in-time fields from now on (older records simply lack them -> Unknown)
+_v6_day_record = day_record
+
+
+def day_record(df, ign, top, qstate, regime, breadth, asof, source, c=None):
+    rec = _v6_day_record(df, ign, top, qstate, regime, breadth, asof, source, c)
+    liq = df[(df.avg_dollar_vol_M >= 5)]
+    extra = [k for k in ["momentum", "adr20", "avg_dollar_vol_M", "d_sma50", "%_from_52w_high"] if k in liq]
+    if len(liq) == len(rec["stocks"]):
+        vals = liq[extra].astype(float).round(2)
+        for row, v in zip(rec["stocks"], vals.values.tolist()):
+            row.extend([None if x != x else x for x in v])
+        rec["cols"] = rec["cols"] + extra
+    return rec
+
+
+_v7_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v7_build(u, o, h, l, c, v, themes, demo)
+    t0 = time.time()
+    try:
+        n_px = write_px(o, h, l, c, list(df.ticker) + [e for e in REGIME_ETFS if e in c])
+        eidx = write_edge_hist()
+        D7 = {"px_days": PX_DAYS, "n_px": n_px, "edge_days": eidx, "regime_etfs": REGIME_ETFS}
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        k = html.rfind("</script></body>")
+        html = html[:k] + "var D7=" + json.dumps(D7, separators=(",", ":")) + ";" + V7_JS_A + V7_JS_B + V7_JS_C + html[k:]
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(html)
+        print(f"v7 Portfolio layer: {n_px} price files · {len(eidx)} Edge history days · {time.time() - t0:.0f}s")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("Portfolio layer failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+V7_JS_A = r"""
+/* ================= v7: Portfolio · Trading Journal · Edge Analytics =================
+   PRIVACY: every trade, note, screenshot and setting below is stored ONLY in this browser (IndexedDB).
+   Nothing personal is written to the repository, the HTML, any public JSON, analytics or any external API.
+   The only network requests are same-site GETs for PUBLIC market data files (px/*.json, hist/*.json). */
+var PF={SCHEMA:1,db:null,st:null,cache:{px:{},hist:{},edge:{}},dates:null};
+const PF_SETUPS=['EP Pullback','EP Breakout','Power Earnings Gap','Theme Leader Pullback','Theme Leader Breakout','EMA10 Bounce','EMA20 Bounce','Gap Down Reversal','Weak Open Reversal','High Tight Flag','Momentum Burst','Other'];
+const PF_EXITS=['Stop Loss','Break Even','Sell Into Strength','Trailing Stop','Trend Breakdown','Failed Follow-Through','Theme Deterioration','Earnings Risk','Discretionary Exit'];
+const PF_LC={Building:'Emerging',Ignition:'Ignition',Expanding:'Expansion',Leading:'Maturity',Weak:'Decline',Quiet:'Quiet'};
+const PF_DEF=()=>({schema:PF.SCHEMA,created:new Date().toISOString(),settings:{startCash:100000,riskPct:0.25,maxHeat:2,leverage:1,equityMode:'live',equityManual:null,tzMode:'local',lastBackup:null,remindDays:7},cash:[],trades:[]});
+/* ---------- IndexedDB (not encrypted, not an authentication system) ---------- */
+function pfOpen(){return new Promise((res,rej)=>{if(!('indexedDB' in window))return rej(new Error('IndexedDB not available in this browser'));const r=indexedDB.open('zyo_portfolio',1);
+  r.onupgradeneeded=()=>{const d=r.result;if(!d.objectStoreNames.contains('kv'))d.createObjectStore('kv');if(!d.objectStoreNames.contains('media'))d.createObjectStore('media')};
+  r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
+function pfTx(store,mode,fn){return new Promise((res,rej)=>{const t=PF.db.transaction(store,mode),s=t.objectStore(store);let out;const q=fn(s);if(q)q.onsuccess=()=>out=q.result;t.oncomplete=()=>res(out);t.onerror=()=>rej(t.error);t.onabort=()=>rej(t.error)})}
+function pfMigrate(s){if(!s)return PF_DEF();const d=PF_DEF();s.settings=Object.assign(d.settings,s.settings||{});s.cash=s.cash||[];s.trades=s.trades||[];
+  /* future schema upgrades go here, one step at a time: if(s.schema<2){...;s.schema=2} */
+  if((s.schema||0)>PF.SCHEMA)throw new Error('Data was saved by a newer app version (schema '+s.schema+'). Update the app before editing.');s.schema=PF.SCHEMA;return s}
+async function pfLoad(){if(PF.st)return PF.st;PF.db=await pfOpen();const raw=await pfTx('kv','readonly',s=>s.get('state'));PF.st=pfMigrate(raw?JSON.parse(JSON.stringify(raw)):null);return PF.st}
+async function pfSave(){PF.st.updated=new Date().toISOString();await pfTx('kv','readwrite',s=>s.put(PF.st,'state'))}
+async function pfMediaPut(id,dataUrl){await pfTx('media','readwrite',s=>s.put(dataUrl,id))}
+async function pfMediaGet(id){return id?await pfTx('media','readonly',s=>s.get(id)):null}
+async function pfMediaAll(){const out={};await new Promise((res,rej)=>{const t=PF.db.transaction('media','readonly'),q=t.objectStore('media').openCursor();q.onsuccess=()=>{const c=q.result;if(c){out[c.key]=c.value;c.continue()}};t.oncomplete=res;t.onerror=()=>rej(t.error)});return out}
+const pfId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+/* ---------- time: New York session clock ---------- */
+function nyParts(ms){const p={};new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(ms)).forEach(x=>p[x.type]=x.value);return {date:`${p.year}-${p.month}-${p.day}`,hm:`${p.hour}:${p.minute}`,min:+p.hour*60+ +p.minute}}
+function nyWallToMs(dstr,hm){const [y,m,d]=dstr.split('-').map(Number),[H,M]=hm.split(':').map(Number);let g=Date.UTC(y,m-1,d,H+5,M);for(let i=0;i<3;i++){const p=nyParts(g),[py,pm,pd]=p.date.split('-').map(Number);const diff=(Date.UTC(y,m-1,d,H,M)-Date.UTC(py,pm-1,pd,Math.floor(p.min/60),p.min%60));g+=diff;if(!diff)break}return g}
+function pfEntryMs(localVal,tz){if(!localVal)return null;if(tz==='ny'){const [d,t]=localVal.split('T');return nyWallToMs(d,t||'09:30')}return new Date(localVal).getTime()}
+const pfMinAfterOpen=ms=>nyParts(ms).min-570;
+function pfTimingBucket(ms){const m=pfMinAfterOpen(ms);if(m<0||m>=390)return 'Outside regular session';return m<15?'First 15 Minutes':m<30?'15–30 Minutes':m<60?'30–60 Minutes':'After First Hour'}
+const pfFmtTs=ms=>{const p=nyParts(ms);return `${p.date} ${p.hm} NY`};
+/* ---------- public market data (same-site static files only) ---------- */
+const pfPxName=t=>String(t).replace(/[^A-Za-z0-9.\-]/g,'_');
+async function pfJSON(u){try{const r=await fetch(u,{cache:'no-cache'});return r.ok?await r.json():null}catch(e){return null}}
+async function pfDates(){if(!PF.dates)PF.dates=await pfJSON('px/_d.json')||[];return PF.dates}
+async function pfPx(t){if(!(t in PF.cache.px))PF.cache.px[t]=await pfJSON('px/'+pfPxName(t)+'.json');return PF.cache.px[t]}
+async function pfHist(d){if(!(d in PF.cache.hist))PF.cache.hist[d]=await pfJSON('hist/'+d+'.json');return PF.cache.hist[d]}
+async function pfEdgeHist(d){if(!(d in PF.cache.edge))PF.cache.edge[d]=await pfJSON('hist/edge/'+d+'.json');return PF.cache.edge[d]}
+const pfEMA=(a,n)=>{const k=2/(n+1);let e=null;return a.map(v=>{if(v==null)return e;e=e==null?v:v*k+e*(1-k);return e})};
+const pfSMA=(a,n)=>a.map((v,i)=>{if(i<n-1)return null;let s=0,c=0;for(let j=i-n+1;j<=i;j++)if(a[j]!=null){s+=a[j];c++}return c===n?s/n:null});
+/* last official close available BEFORE the entry: an entry before 16:00 NY can only know the previous session's close */
+async function pfDataDate(ms){const ds=await pfDates(),p=nyParts(ms),cut=p.min>=960?p.date:null;let best=null;for(const d of ds){if(d<p.date||(cut&&d===cut))best=d;else break}
+  if(D5&&D5.mkt&&D5.mkt.bar==='official'&&D5.mkt.asof&&(D5.mkt.asof<p.date||(cut&&D5.mkt.asof===cut))&&(!best||D5.mkt.asof>best))best=D5.mkt.asof;return best}
+function pfPxStats(px,ds,d){if(!px||!ds)return {};const i=ds.lastIndexOf(d);if(i<0)return {};const c=px.c.slice(0,i+1),h=px.h.slice(0,i+1),l=px.l.slice(0,i+1);const close=c[i];if(close==null)return {};
+  const e10=pfEMA(c,10)[i],e20=pfEMA(c,20)[i],s50=c.length>=50?pfSMA(c,50)[i]:null;let adr=null;if(i>=20){let s=0,k=0;for(let j=i-19;j<=i;j++)if(h[j]!=null&&l[j]>0){s+=(h[j]/l[j]-1)*100;k++}adr=k===20?s/20:null}
+  const hi=i>=251?Math.max(...h.slice(i-251,i+1).filter(x=>x!=null)):null;return {close,ema10:e10,ema20:e20,sma50:s50,adr,d52:hi?(close/hi-1)*100:null,dsma50:s50?(close/s50-1)*100:null,partial52:i<251}}
+function pfThemeOf(t,groups){const out=[];const ind=(S[t]||{}).industry;Object.entries(D.themes||{}).forEach(([n,m])=>{if(m.includes(t))out.push(n)});
+  const g=(groups||[]).filter(x=>(x.kind==='t'&&out.includes(x.name))||(x.kind==='i'&&x.name===ind));if(!g.length)return {theme:out[0]||ind||null,status:null};g.sort((a,b)=>(b.med_rs||0)-(a.med_rs||0));return {theme:g[0].name+(g[0].kind==='t'?' (theme)':' (industry)'),status:g[0].status}}
+function pfTags(pre,flags){return (pre||[]).map(x=>(D5.scan_label||{})[x]||x).concat(flags||[])}
+/* Snapshot at entry: never overwritten later. Fields that were not recorded on that date are null (= Unknown). */
+async function pfSnapshot(t,ms){t=t.toUpperCase();const dd=await pfDataDate(ms),ds=await pfDates(),px=await pfPx(t);
+  const snap={ticker:t,takenAt:new Date().toISOString(),entryNY:pfFmtTs(ms),asOf:dd,source:null,f:{}},f=snap.f;
+  if(!dd){snap.source='none';snap.note='No closed session before this entry time is available.';return snap}
+  Object.assign(f,pfPxStats(px,ds,dd));const s=S[t];
+  if(D5&&D5.mkt&&D5.mkt.bar==='official'&&D5.mkt.asof===dd&&s){snap.source='Scanner build (close '+dd+')';
+    Object.assign(f,{rs:s.RS,drs5:s.dRS5,drs20:s.dRS20,mom:s.momentum,edge:s.e_score??null,grade:s.e_grade??null,edgeComplete:s._e?s._e.complete:null,cf:s.cf_n??null,fiveStar:(s.pre||[]).includes('E'),adv:s.avg_dollar_vol_M,
+      industry:s.industry,regimes:Object.fromEntries((D.regime||[]).map(r=>[r.etf,r.state])),tags:pfTags(s.pre,[s.ep_state==='New'?'EP':null,s.breakout_today?'Breakout today':null,s.near_breakout?'Near breakout':null,s.vcp?'VCP':null,(s.hve||s.hv1)?'HVE/HV1':null,s.new_52w_high?'New 52w high':null].filter(Boolean))});
+    if(s.adr20!=null)f.adr=s.adr20;if(s['%_from_52w_high']!=null)f.d52=s['%_from_52w_high'];if(s.d_sma50!=null)f.dsma50=s.d_sma50;
+    const th=pfThemeOf(t,(D5.ign||[]).map(g=>({kind:g.kind[0],name:g.name,med_rs:g.med_rs,status:g.status})));f.theme=th.theme;f.themeStatus=th.status;f.lifecycle=th.status?PF_LC[th.status]||th.status:null;
+    f.edgeSrc=s.e_score!=null?'live':null;return snap}
+  const h=await pfHist(dd);snap.source=h?('Daily archive '+dd+' ('+h.source+')'):'Price file only';
+  if(h){const ci=k=>h.cols.indexOf(k),row=(h.stocks||[]).find(r=>r[0]===t);f.regimes=h.regimes||null;
+    if(row){const g=k=>{const i=ci(k);return i<0?null:row[i]};f.rs=g('RS');f.drs5=g('dRS5');f.drs20=g('dRS20');const cf=g('cf');f.cf=cf?[...cf].filter(x=>x==='1').length:null;const sc=g('scans')||[];f.fiveStar=sc.includes('E');f.tags=sc.map(x=>(D5.scan_label||{})[x]||x);
+      f.mom=g('momentum');if(g('adr20')!=null)f.adr=g('adr20');f.adv=g('avg_dollar_vol_M');if(g('d_sma50')!=null)f.dsma50=g('d_sma50');if(g('%_from_52w_high')!=null)f.d52=g('%_from_52w_high')}
+    else snap.note='Not in that day\'s liquid scanner list (RS and scanner fields Unknown).';
+    const th=pfThemeOf(t,(h.groups||[]).map(g=>({kind:g[0],name:g[1],med_rs:g[2],status:g[5]})));f.theme=th.theme;f.themeStatus=th.status;f.lifecycle=th.status?PF_LC[th.status]||th.status:null}
+  f.industry=(S[t]||{}).industry||null;const e=await pfEdgeHist(dd);if(e&&e.s&&e.s[t]){const r=e.s[t];f.edge=r[0];f.grade=r[1];f.edgeComplete=!!r[3];f.edgeSrc=e.source}
+  return snap}
+/* ---------- position math (average-cost method, long positions) ---------- */
+function pfCalc(tr,last){let sh=0,cost=0,real=0,fees=0,bought=0,sold=0,buyVal=0,sellVal=0;const rows=[];
+  [...tr.tx].sort((a,b)=>a.ts-b.ts).forEach(x=>{const f=+x.fee||0;fees+=f;if(x.type==='buy'){cost+=x.price*x.shares+f;sh+=x.shares;bought+=x.shares;buyVal+=x.price*x.shares;rows.push({...x,pnl:null,avg:sh?cost/sh:null})}
+    else{const avg=sh?cost/sh:0,q=Math.min(x.shares,sh),p=(x.price-avg)*q-f;real+=p;cost-=avg*q;sh-=q;sold+=q;sellVal+=x.price*q;rows.push({...x,pnl:p,avg})}});
+  const avg=sh>0?cost/sh:null,first=[...tr.tx].sort((a,b)=>a.ts-b.ts).find(x=>x.type==='buy'),stop=pfStop(tr);
+  const R1=first&&tr.initStop!=null&&first.price>tr.initStop?(first.price-tr.initStop)*first.shares:null;
+  const unreal=sh>0&&last!=null?(last-avg)*sh:sh>0?null:0;const tot=unreal==null?null:real+unreal;
+  return {sh,avg,real,unreal,tot,fees,R1,rNow:R1&&tot!=null?tot/R1:null,rReal:R1?real/R1:null,stop,first,rows,
+    openRisk:sh>0&&last!=null&&stop!=null?Math.max(0,(last-stop)*sh):null,costRisk:sh>0&&stop!=null&&avg!=null?Math.max(0,(avg-stop)*sh):null,
+    mv:sh>0&&last!=null?last*sh:0,buyVal,sellVal,avgExit:sold?sellVal/sold:null,avgEntry:bought?buyVal/bought:null,retPct:buyVal?(real+(unreal||0))/buyVal*100:null}}
+const pfStop=tr=>tr.stops&&tr.stops.length?tr.stops[tr.stops.length-1].price:tr.initStop;
+const pfLast=t=>{const s=S[t];return s&&s.price!=null?s.price:null};
+function pfDaysHeld(tr,ds){const a=[...tr.tx].sort((x,y)=>x.ts-y.ts).find(x=>x.type==='buy');if(!a)return null;const d0=nyParts(a.ts).date,d1=tr.status==='closed'?nyParts(Math.max(...tr.tx.map(x=>x.ts))).date:nyParts(Date.now()).date;
+  if(ds&&ds.length){let i0=ds.findIndex(d=>d>=d0);if(i0<0)return 0;let i1=-1;ds.forEach((d,i)=>{if(d<=d1)i1=i});let n=i1-i0;if(d1>ds[ds.length-1]&&d0<=ds[ds.length-1])n+=1;return Math.max(0,n)}
+  return Math.round((Date.parse(d1)-Date.parse(d0))/864e5)}
+/* MFE / MAE from daily bars: the entry day's full high/low is included, so the intraday order of moves is unknown */
+function pfExcursion(tr,px,ds){const c=pfCalc(tr,null),a=c.first;if(!a||!px||!ds)return null;const d0=nyParts(a.ts).date,end=tr.status==='closed'?nyParts(Math.max(...tr.tx.map(x=>x.ts))).date:'9999';
+  let hi=-Infinity,lo=Infinity,n=0;ds.forEach((d,i)=>{if(d>=d0&&d<=end&&px.h[i]!=null){hi=Math.max(hi,px.h[i]);lo=Math.min(lo,px.l[i]);n++}});if(!n)return null;
+  const e=a.price,r=tr.initStop!=null&&e>tr.initStop?e-tr.initStop:null;return {mfe:(hi/e-1)*100,mae:(lo/e-1)*100,mfeR:r?(hi-e)/r:null,maeR:r?(lo-e)/r:null,hi,lo,bars:n}}
+/* follow-through after entry: D1 = first trading day after the entry date; after the exit these returns are hypothetical */
+function pfFollow(tr,px,ds){const c=pfCalc(tr,null),a=c.first;if(!a||!px||!ds)return [];const d0=nyParts(a.ts).date,i0=ds.indexOf(d0)>=0?ds.indexOf(d0):ds.findIndex(d=>d>d0)-1;if(i0<0)return [];
+  const ex=tr.status==='closed'?nyParts(Math.max(...tr.tx.map(x=>x.ts))).date:null,r=tr.initStop!=null&&a.price>tr.initStop?a.price-tr.initStop:null;
+  return [1,3,5,10,20].map(k=>{const i=i0+k;if(i>=ds.length||px.c[i]==null)return {k,pending:true};let lo=Infinity;for(let j=i0+1;j<=i;j++)if(px.l[j]!=null)lo=Math.min(lo,px.l[j]);
+    const ret=(px.c[i]/a.price-1)*100,R=r?(px.c[i]-a.price)/r:null,stopped=tr.initStop!=null&&lo<=tr.initStop;
+    return {k,date:ds[i],ret,R,hypo:ex?ds[i]>ex:false,status:stopped?'Stopped (initial stop touched)':R!=null&&R>=1?'Strong (≥ +1R)':ret>0?'Positive':'Negative'}})}
+/* ---------- account ---------- */
+function pfAccount(){const st=PF.st;let cash=+st.settings.startCash||0;st.cash.forEach(x=>cash+=+x.amount||0);let mv=0,openRisk=0,costRisk=0,unreal=0,real=0,unknownPx=0,invested=0;
+  st.trades.forEach(tr=>{const last=pfLast(tr.ticker),c=pfCalc(tr,last);tr.tx.forEach(x=>{cash+=x.type==='buy'?-(x.price*x.shares)-(+x.fee||0):x.price*x.shares-(+x.fee||0)});real+=c.real;
+    if(c.sh>0){if(last==null){unknownPx++;mv+=c.avg*c.sh}else{mv+=c.mv;unreal+=c.unreal}invested+=c.avg*c.sh;openRisk+=c.openRisk||0;costRisk+=c.costRisk||0}});
+  const eq=cash+mv,base=st.settings.equityMode==='manual'&&+st.settings.equityManual>0?+st.settings.equityManual:eq;
+  return {cash,mv,eq,base,openRisk,costRisk,unreal,real,invested,heat:base>0?openRisk/base*100:null,unknownPx,open:st.trades.filter(t=>t.status==='open').length}}
+/* risk calculator: returns null maxShares when the stop is not valid */
+function pfRisk(eqBase,riskPct,entry,stop,shares,adr){const o={budget:eqBase*riskPct/100,err:null};if(!(entry>0))o.err='Enter a valid entry price.';else if(!(stop>0))o.err='Enter a stop loss above 0.';else if(stop>=entry)o.err='Stop must be below the entry price (long positions).';
+  if(o.err)return o;o.rps=entry-stop;o.stopPct=o.rps/entry*100;o.stopAdr=adr?o.stopPct/adr:null;o.maxSh=Math.floor(o.budget/o.rps);
+  o.warnStop=o.stopPct>25?'Stop is more than 25% away: check the price.':o.stopAdr!=null&&o.stopAdr>3?'Stop is more than 3 ADR away.':o.stopAdr!=null&&o.stopAdr<0.2?'Stop is within 0.2 ADR: normal noise may hit it.':null;
+  const sh=shares>0?shares:o.maxSh;o.sh=sh;o.val=sh*entry;o.posPct=eqBase>0?o.val/eqBase*100:null;o.risk=sh*o.rps;o.riskPct=eqBase>0?o.risk/eqBase*100:null;o.over=o.risk>o.budget+1e-9;return o}
+"""
