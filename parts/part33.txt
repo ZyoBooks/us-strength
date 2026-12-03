@@ -1,0 +1,139 @@
+# ================================================================== v9: Theme Radar on Home
+# Adds D9 = 30-session median-RS history per theme/industry (today's liquid members) and the stored daily status
+# history from the research archive, then a Theme Radar card at the top of Home. Public market data only.
+V9_JS = r"""
+/* ================= v9: Theme Radar on Home =================
+   Built only from data already in this page (D5.ign theme table, S stock table) plus D9 = median-RS history per group
+   and the daily status history from the research archive. No predictions: phases are labels from fixed rules below. */
+document.head.insertAdjacentHTML('beforeend',`<style>
+.tr-sum{display:flex;gap:6px;overflow-x:auto;margin:8px 0}.tr-sum button{flex:1;min-width:76px;background:var(--chip);border:1px solid var(--line);border-radius:10px;padding:6px 4px;color:var(--txt);cursor:pointer;font-size:11px;line-height:1.25}
+.tr-sum button b{display:block;font-size:18px}.tr-sum button.on{border-color:#4d8fe8;background:#132033}
+.tr-row{border-top:1px solid var(--line);padding:8px 0}.tr-row:first-child{border-top:0}.tr-h{display:flex;justify-content:space-between;gap:8px;align-items:center;cursor:pointer}
+.tr-ph{display:inline-block;border-radius:6px;padding:1px 6px;font-size:10px;font-weight:700;white-space:nowrap}
+.ph-early{background:#132033;color:#8fb4ef}.ph-exp{background:#10261b;color:#5fd38d}.ph-lead{background:#1d3a26;color:#9be3b4}.ph-weak{background:#2a2110;color:#f2c14e}.ph-end{background:#2a1312;color:#ff8b80}.ph-quiet{background:var(--chip);color:var(--mut)}
+.tr-m{font-size:11px;color:var(--mut)}.tr-d{margin-top:6px}.tr-d table{width:100%;font-size:11px}.tr-d td,.tr-d th{padding:3px 4px;text-align:right}.tr-d td:first-child,.tr-d th:first-child{text-align:left}
+#trbox a{color:var(--txt);text-decoration:none}
+.tr-ctx{display:inline-block;border-radius:5px;padding:0 5px;font-size:10px;background:var(--chip);white-space:nowrap}.cx-hi{color:#5fd38d}.cx-pv{color:#8fb4ef}.cx-pb{color:#f2c14e}.cx-ext{color:#ff8b80}
+</style>`);
+var TR={kind:'Themes',sel:'early',open:null};
+const TR_PH={early:['🌱','Emerging','ph-early'],exp:['🚀','Expanding','ph-exp'],lead:['👑','Leading','ph-lead'],weak:['⚠️','Weakening','ph-weak'],end:['🔴','Ending','ph-end'],quiet:['·','Quiet','ph-quiet']};
+const trKey=g=>(g.kind==='Themes'?'T|':'I|')+g.name;
+const trSer=g=>((typeof D9!=='undefined'&&D9.rs)||{})[trKey(g)]||null;
+function trDelta(s,n){if(!s)return null;const a=s[s.length-1],b=s[s.length-1-n];return a==null||b==null?null:a-b}
+/* days in the current status, counted back through the stored daily records (today's live status first) */
+function trAge(g){const h=((typeof D9!=='undefined'&&D9.st)||{})[trKey(g)];if(!h||!h.length)return null;const L=(D9.sdays&&D9.sdays[D9.sdays.length-1]===D5.mkt.asof?h.slice(0,-1):[...h]).concat([g.status]);
+  let n=0;for(let i=L.length-1;i>=0&&L[i]===g.status;i--)n++;return {n,full:n===L.length,prev:L.slice(0,L.length-n).filter(Boolean).pop()||null}}
+function trPhase(g){const h=rgGroupHealth(g),d10=trDelta(trSer(g),10);
+  if(h.lv==='red'||g.status==='Weak')return {ph:'end',h};
+  if(h.lv==='yellow'&&['Leading','Expanding'].includes(g.status))return {ph:'weak',h};
+  if(g.status==='Leading')return {ph:'lead',h};if(g.status==='Expanding')return {ph:'exp',h};
+  if(['Ignition','Building'].includes(g.status)||(d10!=null&&d10>=10&&g.med_rs<70))return {ph:'early',h};
+  return {ph:'quiet',h}}
+function trSpark(s){if(!s)return '';const v=s.filter(x=>x!=null);if(v.length<2)return '';const W=90,H=22,mn=Math.min(...v,0),mx=Math.max(...v,100),X=i=>i/(s.length-1)*W,Y=x=>H-(x-mn)/(mx-mn||1)*H;
+  const p=s.map((x,i)=>x==null?null:`${X(i).toFixed(1)},${Y(x).toFixed(1)}`).filter(Boolean).join(' '),up=v[v.length-1]>=v[0];
+  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" style="vertical-align:middle"><line x1="0" x2="${W}" y1="${Y(70)}" y2="${Y(70)}" stroke="#3a3f48" stroke-dasharray="2 2"/><polyline points="${p}" fill="none" stroke="${up?'#5fd38d':'#ff8b80'}" stroke-width="1.6"/></svg>`}
+/* where the stock sits right now, from the last close (formulas in the note under the radar) */
+function trCtx(s){const a=s.adr20||null,d20=s.d_ema20,hi=s['%_from_52w_high'],o=[];
+  if(hi!=null&&hi>=-2)o.push(['At 52W high','cx-hi']);if(s.breakout_today)o.push(['Breakout today','cx-hi']);else if(s.near_breakout)o.push(['Near pivot','cx-pv']);
+  if(a&&d20!=null){const x=d20/a;if(x>3)o.push([`Extended ${x.toFixed(1)} ADR`,'cx-ext']);else if(x>=-0.5&&x<=1)o.push(['Near EMA20','cx-pb'])}
+  if(s.d_sma50!=null&&s.d_sma50<0)o.push(['Below SMA50','cx-ext']);return o.map(([t,c])=>`<span class="tr-ctx ${c}">${t}</span>`).join(' ')}
+function trDetail(g){const mem=membersOf({kind:g.kind,name:g.name}).map(t=>S[t]).filter(s=>s&&LIQ(s)).sort((a,b)=>b.RS-a.RS).slice(0,10),ph=trPhase(g);
+  return `<div class="tr-d">${ph.h.why.length?`<ul class="rgul">${ph.h.why.map(x=>`<li>${esc5(x)}</li>`).join('')}</ul>`:''}
+   <div class="tr-m" style="margin:4px 0">Breadth: ${g.a50??'?'}% above SMA50 · ${g.a20??'?'}% above SMA20${g.a20_5!=null?' (5 sessions ago '+g.a20_5+'%)':''} · new 52W highs ${g.n_nh??'?'} · volume expansion ${g.n_vol??'?'} · ${g.n} liquid members</div>
+   <div class="tw"><table><tr><th>Leader</th><th>RS</th><th>Δ20</th><th>From high</th><th>Edge</th><th>Now</th></tr>${mem.map(s=>`<tr><td><a href="https://finviz.com/quote.ashx?t=${s.ticker}" target="_blank"><b>${s.ticker}</b></a></td><td>${s.RS}</td><td class="${(s.dRS20||0)>=0?'up':'dn'}">${s.dRS20==null?'–':(s.dRS20>0?'+':'')+Math.round(s.dRS20)}</td><td>${s['%_from_52w_high']==null?'–':(+s['%_from_52w_high']).toFixed(1)+'%'}</td><td>${typeof eTag==='function'?eTag(s):''}</td><td style="text-align:left">${trCtx(s)}</td></tr>`).join('')}</table></div>
+   <div class="row" style="gap:6px;margin-top:6px">${btns(mem.map(s=>s.ticker))}</div></div>`}
+function trRow(g){const ph=trPhase(g),P=TR_PH[ph.ph],s=trSer(g),d20=trDelta(s,20),age=trAge(g),key=trKey(g);
+  return `<div class="tr-row"><div class="tr-h" data-tr="${esc5(key)}"><div style="min-width:0"><b>${esc5(g.name)}</b> <span class="tr-ph ${P[2]}">${P[0]} ${P[1]}</span>
+   <div class="tr-m">status ${esc5(g.status)}${age?` · ${age.full?'≥':''}${age.n}d${age.prev?' (was '+esc5(age.prev)+')':''}`:''} · med RS <b style="color:var(--txt)">${g.med_rs}</b>${d20!=null?` <span class="${d20>=0?'up':'dn'}">${d20>0?'+':''}${d20} in 20d</span>`:''} · ${g.k}/5 checks</div>
+   <div style="margin-top:3px">${(g.top||[]).slice(0,4).map(t=>`<span class="tr-ctx">${t} ${S[t]?S[t].RS:''}</span>`).join(' ')}</div></div><div>${trSpark(s)}</div></div>${TR.open===key?trDetail(g):''}</div>`}
+function trChanges(){if(typeof D9==='undefined'||!D9.st||!D9.sdays||D9.sdays.length<1)return [];const out=[],last=D9.sdays[D9.sdays.length-1],live=last!==D5.mkt.asof;
+  (D5.ign||[]).filter(g=>g.kind===TR.kind||TR.kind==='All').forEach(g=>{const h=D9.st[trKey(g)];if(!h)return;const prev=live?h[h.length-1]:h[h.length-2];if(prev&&prev!==g.status)out.push([g,prev])});
+  const rank={Ignition:0,Expanding:1,Leading:2,Building:3,Quiet:4,Weak:5};return out.sort((a,b)=>rank[a[0].status]-rank[b[0].status])}
+function trSetups(groups){const ok=new Set();groups.forEach(g=>{if(['early','exp','lead'].includes(trPhase(g).ph))membersOf({kind:g.kind,name:g.name}).forEach(t=>ok.add(t+'\u0001'+g.name))});
+  const seen={},rows=[];[...ok].forEach(k=>{const [t,n]=k.split('\u0001'),s=S[t];if(!s||!LIQ(s)||seen[t])return;const hi=s['%_from_52w_high'];
+    if(s.RS>=80&&hi!=null&&hi>=-3&&!(s.d_sma50!=null&&s.d_sma50<0)){seen[t]=1;rows.push([s,n])}});
+  return rows.sort((a,b)=>b[0].RS-a[0].RS).slice(0,15)}
+function trRender(){const box=$('#trbox');if(!box)return;const gs=(D5.ign||[]).filter(g=>TR.kind==='All'?g.kind!=='Sectors':g.kind===TR.kind);
+  const by={early:[],exp:[],lead:[],weak:[],end:[],quiet:[]};gs.forEach(g=>by[trPhase(g).ph].push(g));
+  by.early.sort((a,b)=>(trDelta(trSer(b),10)??-99)-(trDelta(trSer(a),10)??-99)||b.k-a.k);['exp','lead','weak','end'].forEach(k=>by[k].sort((a,b)=>b.med_rs-a.med_rs));
+  const ch=trChanges(),su=trSetups(gs),list=by[TR.sel]||[];
+  box.innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center;gap:6px"><h2 style="margin:0">🧭 Theme Radar</h2><div class="seg" id="trk">${['Themes','Industries','All'].map(k=>`<button class="${k===TR.kind?'on':''}" data-k="${k}">${k}</button>`).join('')}</div></div>
+   <div class="tr-m">Close ${esc5(D5.mkt.asof)} · where each group sits in its cycle · tap a group for leaders</div>
+   <div class="tr-sum">${['early','exp','lead','weak','end'].map(k=>`<button data-ph="${k}" class="${k===TR.sel?'on':''}">${TR_PH[k][0]} ${TR_PH[k][1]}<b>${by[k].length}</b></button>`).join('')}</div>
+   ${ch.length?`<div class="rgbox" style="margin:6px 0"><b>🔔 Changed since the last close</b>${ch.slice(0,8).map(([g,p])=>`<div class="tr-m" style="margin-top:3px"><b style="color:var(--txt)">${esc5(g.name)}</b> ${esc5(p)} → <span class="stI s-${g.status}">${esc5(g.status)}</span></div>`).join('')}</div>`:''}
+   <div>${list.length?list.slice(0,12).map(trRow).join(''):'<p class="mut">No group in this phase today.</p>'}</div>
+   ${TR.sel==='early'?'<p class="tr-m">Emerging = Building/Ignition, or median RS up ≥ 10 in 10 sessions while still below 70. Sorted by the 10-session rise. These are early-strength Candidates, not confirmed trends.</p>':''}
+   <h3 style="margin:14px 0 4px">🎯 Theme leaders at 52-week highs</h3><div class="tr-m">RS ≥ 80, within 3% of the 52-week high, above SMA50, in an Emerging, Expanding or Leading group (not weakening or ending).</div>
+   ${su.length?`<div class="tw"><table class="tr-d" style="width:100%;font-size:12px"><tr><th style="text-align:left">Stock</th><th>RS</th><th style="text-align:left">Group</th><th style="text-align:left">Now</th></tr>${su.map(([s,n])=>`<tr><td style="text-align:left"><a href="https://finviz.com/quote.ashx?t=${s.ticker}" target="_blank"><b>${s.ticker}</b></a> ${typeof eTag==='function'?eTag(s):''}</td><td>${s.RS}</td><td style="text-align:left;font-size:11px">${esc5(n)}</td><td style="text-align:left">${trCtx(s)}</td></tr>`).join('')}</table></div><div class="row" style="gap:6px;margin-top:6px">${btns(su.map(x=>x[0].ticker))}</div>`:'<p class="mut">None today.</p>'}
+   <details class="tr-m" style="margin-top:8px"><summary>How the radar works</summary>
+   Phases use the scanner's group status and the Trading-rules theme health: 🔴 Ending = theme health red or status Weak · ⚠️ Weakening = health yellow while Leading/Expanding · 👑 Leading = status Leading · 🚀 Expanding = status Expanding · 🌱 Emerging = Building/Ignition, or median RS +10 in 10 sessions while below 70.
+   Line = median RS of today's liquid members over the last 30 sessions (dashed line = 70). Days in status are counted from the stored daily records (≥ means the history is shorter).
+   "Now" tags from the last close: At 52W high = within 2% · Near pivot / Breakout today = scanner flags · Near EMA20 = between −0.5 and +1 ADR from EMA20 · Extended = more than 3 ADR above EMA20 · Below SMA50.
+   Labels describe the present; they are not forecasts.</details>`;
+  box.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{TR.kind=b.dataset.k;TR.open=null;trRender()});
+  box.querySelectorAll('[data-ph]').forEach(b=>b.onclick=()=>{TR.sel=b.dataset.ph;TR.open=null;trRender()});
+  box.querySelectorAll('[data-tr]').forEach(b=>b.onclick=e=>{if(e.target.closest('a,button'))return;TR.open=TR.open===b.dataset.tr?null:b.dataset.tr;trRender()})}
+(function(){try{const box=el('div',{className:'card',id:'trbox'});box.style.padding='12px';const anchor=$('#today');const card=anchor?anchor.closest('.card'):null;
+  if(card)card.before(box);else $('#pg-home').prepend(box);trRender()}catch(e){console.error('Theme Radar',e)}})();
+"""
+
+
+def theme_radar_data(u, c, df, themes, days=30):
+    members = group_members(u, df, themes)
+    rsd = df.attrs.get("rsd")
+    if rsd is None:
+        tk = [t for t in df.ticker if t in c]
+        rsd = rs_daily(c[tk].ffill())
+    liq = set(df.ticker[df.avg_dollar_vol_M >= 5])
+    out = {"days": [x.strftime("%Y-%m-%d") for x in rsd.index[-days:]], "rs": {}, "sdays": [], "st": {}}
+    for key, m in members.items():
+        if key[0] == "Sectors":
+            continue
+        cols = [t for t in m if t in liq and t in rsd.columns]
+        if len(cols) < 3:
+            continue
+        s = rsd[cols].iloc[-days:].median(axis=1)
+        out["rs"][key[0][0] + "|" + key[1]] = [None if v != v else int(round(v)) for v in s]
+    try:
+        arch = load_archives()
+    except Exception as e:
+        print("Theme Radar: archive not loaded", repr(e))
+        arch = {}
+    ad = sorted(arch)[-days:]
+    st = {}
+    for d in ad:
+        for g in arch[d].get("groups") or []:
+            st.setdefault(str(g[0])[0].upper() + "|" + g[1], {})[d] = g[5]
+    out["sdays"] = ad
+    out["st"] = {k: [v.get(d) for d in ad] for k, v in st.items()}
+    return out
+
+
+_v9_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v9_build(u, o, h, l, c, v, themes, demo)
+    try:
+        D9 = theme_radar_data(u, c, df, themes)
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "rgGroupHealth" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + "var D9=" + json.dumps(D9, separators=(",", ":")) + ";" + V9_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+            print(f"v9 Theme Radar: {len(D9['rs'])} groups · {len(D9['sdays'])} status days")
+        else:
+            print("v9 Theme Radar skipped: Trading rules layer not present")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("v9 Theme Radar failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
