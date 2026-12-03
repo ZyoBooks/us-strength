@@ -1,0 +1,114 @@
+V7_JS_B = r"""
+/* ---------- UI ---------- */
+document.head.insertAdjacentHTML('beforeend',`<style>
+.pft{display:flex;gap:6px;margin:0 0 10px;overflow-x:auto}.pft button{flex:1;background:var(--chip);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:8px 6px;font-size:13px;cursor:pointer;white-space:nowrap}.pft button.on{background:#1b2538;color:#cfe0ff;border-color:#2f4c7a}
+.kp{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:8px 0}.kp>div{background:var(--chip);border:1px solid var(--line);border-radius:12px;padding:9px 10px}.kp b{display:block;font-size:17px;margin-top:2px}.kp small{color:var(--mut);font-size:11px}
+.pfab{position:fixed;right:16px;bottom:calc(74px + env(safe-area-inset-bottom));z-index:50;background:#1f8a52;color:#fff;border:0;border-radius:28px;padding:13px 18px;font-weight:700;font-size:15px;box-shadow:0 4px 14px rgba(0,0,0,.45);cursor:pointer;display:none}
+.pfm{position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:1000;overflow:auto;padding:12px 8px}.pfm>div{max-width:620px;margin:0 auto;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px}
+.pff label{display:block;font-size:12px;color:var(--mut);margin:8px 0 3px}.pff input,.pff select,.pff textarea{width:100%;box-sizing:border-box;background:#0b0e12;color:var(--txt);border:1px solid var(--line);border-radius:9px;padding:9px;font-size:15px}.pff textarea{min-height:60px}
+.pf2{display:grid;grid-template-columns:1fr 1fr;gap:8px}.pfc{display:flex;flex-wrap:wrap;gap:5px}.pfc span{border:1px solid var(--line);border-radius:14px;padding:5px 9px;font-size:12px;cursor:pointer;background:var(--chip)}.pfc span.on{border-color:var(--g);color:var(--g);background:#10261b}
+.pfw{border-radius:10px;padding:8px 10px;margin:6px 0;font-size:13px}.pfw.r{background:#2a1312;color:#ff8b80;border:1px solid #5a2622}.pfw.y{background:#2a2110;color:#f2c14e;border:1px solid #5a4416}.pfw.b{background:#132033;color:#8fb4ef;border:1px solid #23406b}.pfw.g{background:#10261b;color:#5fd38d;border:1px solid #1d5236}
+.pfp{background:var(--chip);border:1px solid var(--line);border-radius:14px;padding:11px;margin:8px 0}.pfp h4{margin:0;font-size:16px}.pfg{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 8px;font-size:12px;margin-top:6px}.pfg div{color:var(--mut)}.pfg b{display:block;color:var(--txt);font-size:13px}
+.pfa{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}.pfa button{background:#0b0e12;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:6px 9px;font-size:12px;cursor:pointer}
+.unk{color:#8a909a}.pfsm{font-size:11px;color:var(--mut)}
+</style>`);
+(function(){const nb=document.querySelector('nav');const b=el('button',{textContent:'Portfolio'});b.dataset.p='pf';nb.insertBefore(b,nb.querySelector('[data-p="more"]')||null);
+  const s=el('section',{className:'page',id:'pg-pf'});s.innerHTML=`<div class="card"><div class="pft" id="pft"></div><div id="pf-body"><p class="mut">Loading…</p></div></div>`;$('nav').before(s);
+  const fab=el('button',{className:'pfab',id:'pfab',textContent:'+ Add Trade'});document.body.append(fab);fab.onclick=()=>pfAddTrade();
+  document.querySelectorAll('nav button').forEach(x=>x.addEventListener('click',()=>{const on=x.dataset.p==='pf';fab.style.display=on?'block':'none';
+    if(on){document.querySelectorAll('nav button').forEach(y=>y.classList.toggle('on',y===x));document.querySelectorAll('.page').forEach(p=>p.classList.toggle('on',p.id==='pg-pf'));scrollTo(0,0);pfRender()}}));})();
+var PFTAB='Overview',PFVIEW='List';
+const U='<span class="unk">Unknown</span>';
+const m$=v=>v==null||isNaN(v)?U:(v<0?'−$':'$')+Math.abs(v).toLocaleString(undefined,{maximumFractionDigits:0});
+const m2=v=>v==null||isNaN(v)?U:(v<0?'−$':'$')+Math.abs(v).toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
+const pc1=(v,d=1)=>v==null||isNaN(v)?U:`<span class="${v>0?'up':v<0?'dn':''}">${v>0?'+':''}${(+v).toFixed(d)}%</span>`;
+const rr=v=>v==null||isNaN(v)?U:`<span class="${v>0?'up':v<0?'dn':''}">${v>0?'+':''}${(+v).toFixed(2)}R</span>`;
+const nv=(v,d=1)=>v==null||isNaN(v)?U:(+v).toFixed(d);
+const sv=v=>v==null||v===''?U:esc5(String(v));
+function pfModal(html){const m=el('div',{className:'pfm'});m.innerHTML=`<div class="pff">${html}</div>`;document.body.append(m);m.onclick=e=>{if(e.target===m)m.remove()};m.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>m.remove());return m}
+async function pfRender(){const b=$('#pf-body');try{await pfLoad()}catch(e){b.innerHTML=`<div class="pfw r">Portfolio storage is not available in this browser: ${esc5(e.message)}. Private/incognito windows may block it.</div>`;return}
+  $('#pft').innerHTML='';['Overview','Positions','Journal','Analytics'].forEach(t=>{const x=el('button',{textContent:t,className:t===PFTAB?'on':''});x.onclick=()=>{PFTAB=t;pfRender()};$('#pft').append(x)});
+  b.innerHTML='<p class="mut">Loading…</p>';await ({Overview:pfOverview,Positions:pfPositions,Journal:pfJournal,Analytics:pfAnalytics}[PFTAB])(b)}
+function pfPrivacy(){const st=PF.st,lb=st.settings.lastBackup,days=lb?(Date.now()-Date.parse(lb))/864e5:null;
+  return `${st.trades.length&&(days==null||days>st.settings.remindDays)?`<div class="pfw y">⚠ ${lb?`Last backup ${Math.floor(days)} days ago`:'No backup yet'}. Tap <b>Export JSON</b> below to save a copy.</div>`:''}
+  <details class="pfw b"><summary>🔒 Where your data lives</summary>Your portfolio, journal and screenshots are stored only in <b>this browser on this device</b> (IndexedDB). They are not uploaded to GitHub or anywhere else, and they do <b>not</b> sync to other devices. Clearing browser data, using private mode, or uninstalling the browser can delete them — export a JSON backup regularly. IndexedDB is <b>not encrypted and is not a login system</b>: anyone using this browser profile can open this tab. To show prices and charts the app downloads public market-data files from this same site (for example px/AAPL.json); the hosting server can see which files are requested, but no personal numbers are sent.</details>`}
+/* ---------- daily equity / drawdown from real transactions and real closes ---------- */
+async function pfEquitySeries(){const st=PF.st,ds=await pfDates();if(!st.trades.length||!ds.length)return null;const tx=[];st.trades.forEach(t=>t.tx.forEach(x=>tx.push({...x,t:t.ticker,d:nyParts(x.ts).date})));if(!tx.length)return null;
+  const start=tx.reduce((a,x)=>x.d<a?x.d:a,'9999');const tick=[...new Set(tx.map(x=>x.t))];const pxs={};for(const t of tick)pxs[t]=await pfPx(t);
+  const cashAdj=(d)=>st.cash.filter(x=>x.date<=d).reduce((a,x)=>a+(+x.amount||0),0);const out=[];let miss=false;
+  ds.forEach((d,i)=>{if(d<start)return;let cash=(+st.settings.startCash||0)+cashAdj(d),mv=0;const pos={};tx.forEach(x=>{if(x.d<=d){const v=x.price*x.shares,f=+x.fee||0;if(x.type==='buy'){cash-=v+f;pos[x.t]=(pos[x.t]||0)+x.shares}else{cash+=v-f;pos[x.t]=(pos[x.t]||0)-x.shares}}});
+    Object.entries(pos).forEach(([t,q])=>{if(q>0.0001){const c=pxs[t]&&pxs[t].c[i];if(c==null){miss=true;const lt=tx.filter(x=>x.t===t&&x.d<=d).pop();mv+=q*(lt?lt.price:0)}else mv+=q*c}});out.push([d,cash+mv])});
+  let pk=-Infinity;out.forEach(r=>{pk=Math.max(pk,r[1]);r.push(pk>0?(r[1]/pk-1)*100:0)});return {s:out,miss}}
+function pfLine(pts,{h=140,col='#4d8fe8',zero=false,fill=false,fmt=v=>v.toFixed(0)}={}){if(!pts||pts.length<2)return '<p class="pfsm">Not enough data points yet.</p>';const W=600,ys=pts.map(p=>p[1]),mn=Math.min(...ys,zero?0:Infinity),mx=Math.max(...ys,zero?0:-Infinity),sp=mx-mn||1;
+  const X=i=>i/(pts.length-1)*(W-50)+45,Y=v=>h-14-(v-mn)/sp*(h-28);const d=pts.map((p,i)=>`${i?'L':'M'}${X(i).toFixed(1)},${Y(p[1]).toFixed(1)}`).join('');
+  return `<svg viewBox="0 0 ${W} ${h}" style="width:100%;display:block">${zero?`<line x1="45" x2="${W}" y1="${Y(0)}" y2="${Y(0)}" stroke="#3a3f48" stroke-dasharray="3 3"/>`:''}${fill?`<path d="${d}L${X(pts.length-1)},${Y(Math.max(mn,Math.min(0,mx)))}L45,${Y(Math.max(mn,Math.min(0,mx)))}Z" fill="${col}" opacity=".18"/>`:''}<path d="${d}" fill="none" stroke="${col}" stroke-width="2"/>
+   <text x="2" y="12" fill="#8a909a" font-size="10">${fmt(mx)}</text><text x="2" y="${h-4}" fill="#8a909a" font-size="10">${fmt(mn)}</text><text x="45" y="${h}" fill="#8a909a" font-size="9">${pts[0][0]}</text><text x="${W}" y="${h}" fill="#8a909a" font-size="9" text-anchor="end">${pts[pts.length-1][0]}</text></svg>`}
+function pfBars(rows,{fmt=v=>v.toFixed(2),unit=''}={}){if(!rows.length)return '<p class="pfsm">No data.</p>';const mx=Math.max(...rows.map(r=>Math.abs(r[1])))||1;
+  return rows.map(r=>`<div style="display:grid;grid-template-columns:120px 1fr 64px;gap:6px;align-items:center;font-size:12px;margin:3px 0"><div style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc5(r[0])}</div><div style="position:relative;height:12px;background:#0b0e12;border-radius:4px"><i style="position:absolute;${r[1]>=0?'left:50%':'right:50%'};width:${Math.abs(r[1])/mx*50}%;top:0;bottom:0;background:${r[1]>=0?'var(--g)':'var(--r)'};border-radius:3px"></i><i style="position:absolute;left:50%;top:0;bottom:0;width:1px;background:#3a3f48"></i></div><div style="text-align:right">${fmt(r[1])}${unit}<span class="pfsm"> n${r[2]}</span></div></div>`).join('')}
+async function pfOverview(b){const a=pfAccount(),st=PF.st;const es=await pfEquitySeries();
+  const alloc=k=>{const m={};st.trades.filter(t=>t.status==='open').forEach(t=>{const c=pfCalc(t,pfLast(t.ticker)),s=S[t.ticker]||{};let key=k==='Theme'?(Object.entries(D.themes||{}).find(([n,v])=>v.includes(t.ticker))||[null])[0]:s[k.toLowerCase()];key=key||'Unknown';m[key]=(m[key]||0)+(c.mv||c.avg*c.sh||0)});const tot=Object.values(m).reduce((x,y)=>x+y,0)||1;return Object.entries(m).sort((x,y)=>y[1]-x[1]).map(([n,v])=>[n,v/tot*100,''])};
+  b.innerHTML=`${pfPrivacy()}
+   <div class="kp"><div><small>Account Equity</small><b>${m$(a.eq)}</b><small>cash + positions at latest price</small></div><div><small>Cash Balance</small><b>${m$(a.cash)}</b></div><div><small>Invested Capital</small><b>${m$(a.invested)}</b><small>at average cost</small></div><div><small>Open Positions</small><b>${a.open}</b></div>
+   <div><small>Unrealized P&L</small><b class="${a.unreal>=0?'up':'dn'}">${m$(a.unreal)}</b></div><div><small>Realized P&L</small><b class="${a.real>=0?'up':'dn'}">${m$(a.real)}</b></div>
+   <div><small>Total Open Risk</small><b class="${a.openRisk>0?'dn':''}">${m$(a.openRisk)}</b><small>loss if every stop is hit from the latest price</small></div><div><small>Portfolio Heat</small><b class="${a.heat>st.settings.maxHeat?'dn':a.heat>st.settings.maxHeat*.75?'':'up'}" style="${a.heat>st.settings.maxHeat*.75&&a.heat<=st.settings.maxHeat?'color:var(--a)':''}">${nv(a.heat,2)}%</b><small>open risk ÷ equity · limit ${st.settings.maxHeat}%</small></div></div>
+   ${a.unknownPx?`<div class="pfw y">${a.unknownPx} position(s) have no scanner price (ticker outside the universe): valued at average cost.</div>`:''}
+   <p class="pfsm">Latest price = the scanner build ${esc5(D5&&D5.mkt?D5.mkt.asof+' ('+D5.mkt.bar+')':D.asof)}, not a live quote. Prices in charts are split/dividend-adjusted.</p>
+   <h3>Equity curve</h3>${es?pfLine(es.s.map(r=>[r[0],r[1]]),{fill:true,fmt:v=>'$'+Math.round(v).toLocaleString()}):'<p class="pfsm">Appears after your first trade.</p>'}
+   ${es&&es.miss?'<p class="pfsm">Some days use the last trade price where no close was available.</p>':''}
+   <h3>Drawdown</h3>${es?pfLine(es.s.map(r=>[r[0],r[2]]),{col:'#e5534b',zero:true,fill:true,fmt:v=>v.toFixed(1)+'%'}):'<p class="pfsm">—</p>'}
+   <h3>Concentration (open positions, % of market value)</h3>${['Sector','Industry','Theme'].map(k=>`<h4 style="margin:10px 0 4px">${k}</h4>${pfBars(alloc(k),{fmt:v=>v.toFixed(0),unit:'%'})}`).join('')}
+   <p class="pfsm">Theme = the first default theme list that contains the ticker; a stock can belong to several.</p>
+   <h3>Account & data</h3><div class="pfa"><button id="pfset">⚙ Account settings</button><button id="pfcash">± Deposit / Withdraw</button><button id="pfexj">Export JSON</button><button id="pfimj">Import JSON</button><button id="pfexc">Export CSV</button><button id="pfimc">Import CSV</button><button id="pfdel" style="color:#ff8b80">Delete All Personal Data</button></div>`;
+  $('#pfset').onclick=pfSettings;$('#pfcash').onclick=pfCash;$('#pfexj').onclick=pfExportJSON;$('#pfimj').onclick=pfImportJSON;$('#pfexc').onclick=pfExportCSV;$('#pfimc').onclick=pfImportCSV;$('#pfdel').onclick=pfDeleteAll}
+function pfSettings(){const s=PF.st.settings;const m=pfModal(`<h3>Account settings</h3><label>Starting cash ($)</label><input id="s1" type="number" step="any" value="${s.startCash}">
+  <label>Risk per trade (% of equity) — default 0.25</label><input id="s2" type="number" step="0.01" value="${s.riskPct}"><label>Maximum portfolio heat (% of equity)</label><input id="s3" type="number" step="0.1" value="${s.maxHeat}">
+  <label>Buying power multiplier (1 = cash account, 2 = 2× margin)</label><input id="s4" type="number" step="0.5" value="${s.leverage}">
+  <label>Equity used for position sizing</label><select id="s5"><option value="live"${s.equityMode==='live'?' selected':''}>Live: cash + positions at latest price</option><option value="manual"${s.equityMode==='manual'?' selected':''}>Manual amount</option></select><label>Manual equity ($)</label><input id="s6" type="number" step="any" value="${s.equityManual??''}">
+  <label>Remind me to back up every (days)</label><input id="s7" type="number" value="${s.remindDays}"><div class="pfa"><button id="ss">Save</button><button data-close>Cancel</button></div>`);
+  m.querySelector('#ss').onclick=async()=>{const g=id=>m.querySelector(id).value;Object.assign(s,{startCash:+g('#s1')||0,riskPct:+g('#s2')||0.25,maxHeat:+g('#s3')||2,leverage:+g('#s4')||1,equityMode:g('#s5'),equityManual:+g('#s6')||null,remindDays:+g('#s7')||7});await pfSave();m.remove();toast('Saved on this device');pfRender()}}
+function pfCash(){const m=pfModal(`<h3>Deposit / Withdraw</h3><label>Date</label><input id="c1" type="date" value="${nyParts(Date.now()).date}"><label>Amount ($, negative = withdrawal)</label><input id="c2" type="number" step="any"><label>Note</label><input id="c3">
+  <div class="pfa"><button id="cs">Save</button><button data-close>Cancel</button></div><h4>History</h4>${PF.st.cash.map(x=>`<div class="pfsm">${x.date} · ${m2(x.amount)} · ${esc5(x.note||'')}</div>`).join('')||'<p class="pfsm">None</p>'}`);
+  m.querySelector('#cs').onclick=async()=>{const v=+m.querySelector('#c2').value;if(!v)return toast('Enter an amount');PF.st.cash.push({id:pfId(),date:m.querySelector('#c1').value,amount:v,note:m.querySelector('#c3').value});await pfSave();m.remove();pfRender()}}
+/* ---------- screenshots: resized in the browser and kept in IndexedDB ---------- */
+function pfShot(file){return new Promise((res,rej)=>{if(!file)return res(null);const r=new FileReader();r.onload=()=>{const im=new Image();im.onload=()=>{const k=Math.min(1,1400/Math.max(im.width,im.height)),c=document.createElement('canvas');c.width=im.width*k;c.height=im.height*k;c.getContext('2d').drawImage(im,0,0,c.width,c.height);res(c.toDataURL('image/jpeg',.82))};im.onerror=rej;im.src=r.result};r.onerror=rej;r.readAsDataURL(file)})}
+/* ---------- Add Trade ---------- */
+function pfSnapHTML(sn){if(!sn)return '';const f=sn.f||{},rg=f.regimes||{};const L=(l,v)=>`<div>${l}<b>${v}</b></div>`;const light=x=>x?`<span class="st ${x}">${x}</span>`:U;
+  return `<div class="pfw b" style="margin-top:8px"><b>Snapshot at entry</b> · data as of close <b>${sn.asOf||'Unknown'}</b> · ${esc5(sn.source||'')}<br><span class="pfsm">Entry ${esc5(sn.entryNY||'')} · recorded ${new Date(sn.takenAt).toLocaleString()}${sn.note?' · '+esc5(sn.note):''}</span>
+   <div class="pfg">${L('RS',nv(f.rs,0))}${L('RS Δ5D / Δ20D',`${nv(f.drs5,0)} / ${nv(f.drs20,0)}`)}${L('Momentum',nv(f.mom,0))}${L('Edge Score',f.edge==null?U:`${f.edge} ${f.grade||''}${f.edgeComplete===false?'ᴾ':''}${f.edgeSrc&&f.edgeSrc!=='live'?' <span class="pfsm">('+esc5(f.edgeSrc)+')</span>':''}`)}
+   ${L('Theme / Industry',sv(f.theme||f.industry))}${L('Theme Life Cycle',f.lifecycle?`${esc5(f.lifecycle)} <span class="pfsm">(${esc5(f.themeStatus)})</span>`:U)}${L('Confluence',f.cf==null?U:f.cf+'/9')}${L('Five-Star',f.fiveStar==null?U:f.fiveStar?'Yes':'No')}
+   ${L('ADR',f.adr==null?U:nv(f.adr)+'%')}${L('Avg $ Vol',f.adv==null?U:'$'+nv(f.adv,0)+'M')}${L('From 52W high',f.d52==null?U:pc1(f.d52)+(f.partial52?' <span class="pfsm">(<1y data)</span>':''))}${L('vs SMA50',pc1(f.dsma50))}
+   ${L('EMA10 / EMA20',`${nv(f.ema10,2)} / ${nv(f.ema20,2)}`)}${L('SMA50',nv(f.sma50,2))}${L('QQQ · MDY · IWM',`${light(rg.QQQ)} ${light(rg.MDY)} ${light(rg.IWM)}`)}</div>
+   <div class="pfsm" style="margin-top:4px">Scanner tags: ${(f.tags||[]).length?f.tags.map(esc5).join(' · '):'none / Unknown'}</div></div>`}
+function pfAddTrade(pre){const s=PF.st.settings,now=new Date(Date.now()-new Date().getTimezoneOffset()*6e4).toISOString().slice(0,16);
+  const m=pfModal(`<h3>+ Add Trade</h3><datalist id="pftk">${D.stocks.map(x=>`<option value="${x.ticker}">`).join('')}</datalist>
+   <div class="pf2"><div><label>Ticker</label><input id="a1" list="pftk" autocapitalize="characters" value="${pre?pre.ticker:''}"></div><div><label>Entry time zone</label><select id="atz"><option value="local"${s.tzMode!=='ny'?' selected':''}>This device</option><option value="ny"${s.tzMode==='ny'?' selected':''}>New York</option></select></div></div>
+   <label>Entry date & time</label><input id="a2" type="datetime-local" value="${now}"><div class="pfsm" id="a2n"></div>
+   <div class="pf2"><div><label>Entry price</label><input id="a3" type="number" step="any" inputmode="decimal"></div><div><label>Initial stop loss</label><input id="a5" type="number" step="any" inputmode="decimal"></div></div>
+   <div class="pf2"><div><label>Shares <span class="pfsm">(blank = max by risk)</span></label><input id="a4" type="number" step="1" inputmode="numeric"></div><div><label>Fee ($)</label><input id="a9" type="number" step="any" value="0"></div></div>
+   <div id="arisk"></div>
+   <label>Setup (tap one or more)</label><div class="pfc" id="a6">${PF_SETUPS.map(x=>`<span>${x}</span>`).join('')}</div>
+   <label>Extra tags (comma separated)</label><input id="a6b" placeholder="e.g. earnings, A+ base">
+   <label>Entry reason</label><textarea id="a7"></textarea><label>Trade notes</label><textarea id="a8"></textarea><label>Entry screenshot</label><input id="a10" type="file" accept="image/*">
+   <div id="asnap"></div><div class="pfa"><button id="asave" style="background:#1f8a52;border-color:#1f8a52;color:#fff">Save trade</button><button data-close>Cancel</button></div>`);
+  const q=id=>m.querySelector(id);q('#a6').querySelectorAll('span').forEach(x=>x.onclick=()=>x.classList.toggle('on'));let snap=null,seq=0;
+  const upd=async()=>{const t=q('#a1').value.trim().toUpperCase(),ms=pfEntryMs(q('#a2').value,q('#atz').value);q('#a2n').textContent=ms?'= '+pfFmtTs(ms)+' · '+pfTimingBucket(ms):'';
+    const a=pfAccount(),e=+q('#a3').value,sp=+q('#a5').value,sh=+q('#a4').value,adr=snap&&snap.f.adr!=null?snap.f.adr:(S[t]||{}).adr20,r=pfRisk(a.base,s.riskPct,e,sp,sh,adr);
+    let h=`<div class="pfw b"><b>Risk calculator</b> · equity used ${m$(a.base)} (${s.equityMode}) · risk ${s.riskPct}% = budget <b>${m2(r.budget)}</b></div>`;
+    if(r.err)h+=e||sp?`<div class="pfw r">${r.err} Share count not calculated.</div>`:'';else{h+=`<div class="pfg"><div>Risk / share<b>${m2(r.rps)}</b></div><div>Max shares<b>${r.maxSh.toLocaleString()}</b></div><div>Shares used<b>${r.sh.toLocaleString()}</b></div><div>Position value<b>${m$(r.val)}</b></div><div>Position size<b>${nv(r.posPct)}%</b></div><div>Initial risk<b>${m2(r.risk)} · ${nv(r.riskPct,2)}%</b></div><div>Stop distance<b>${nv(r.stopPct,2)}%</b></div><div>Stop in ADR<b>${r.stopAdr==null?U:nv(r.stopAdr,2)}</b></div></div>`;
+      if(r.maxSh<1)h+=`<div class="pfw r">The risk budget is smaller than the risk of 1 share: reduce the stop distance or skip.</div>`;
+      if(r.over)h+=`<div class="pfw r">⚠ ${r.sh} shares risk ${m2(r.risk)} = ${nv(r.riskPct,2)}% of equity, above your ${s.riskPct}% limit.</div>`;
+      if(r.warnStop)h+=`<div class="pfw y">${r.warnStop}</div>`;const bp=a.cash*s.leverage;if(r.val>bp)h+=`<div class="pfw r">Position value ${m$(r.val)} exceeds buying power ${m$(bp)}.</div>`;
+      const heat=a.base>0?(a.openRisk+r.risk)/a.base*100:null;if(heat!=null&&heat>s.maxHeat)h+=`<div class="pfw y">Portfolio heat after this trade ≈ ${nv(heat,2)}% (limit ${s.maxHeat}%).</div>`;
+      h+=`<div class="pfsm">A gap down through the stop, slippage or a halt can make the real loss larger than this risk budget.</div>`}
+    q('#arisk').innerHTML=h};
+  const doSnap=async()=>{const t=q('#a1').value.trim().toUpperCase(),ms=pfEntryMs(q('#a2').value,q('#atz').value);if(!t||!ms)return;const my=++seq;q('#asnap').innerHTML='<p class="pfsm">Reading point-in-time data…</p>';const sn=await pfSnapshot(t,ms);if(my!==seq)return;snap=sn;q('#asnap').innerHTML=pfSnapHTML(sn);if(!q('#a3').value&&sn.f.close!=null&&sn.asOf===(D5&&D5.mkt&&D5.mkt.asof))q('#a3').placeholder='last close '+sn.f.close;upd()};
+  ['#a3','#a4','#a5'].forEach(k=>q(k).oninput=upd);['#a1','#a2','#atz'].forEach(k=>q(k).onchange=doSnap);upd();if(pre)doSnap();
+  q('#asave').onclick=async()=>{const t=q('#a1').value.trim().toUpperCase(),ms=pfEntryMs(q('#a2').value,q('#atz').value),e=+q('#a3').value,sp=+q('#a5').value,a=pfAccount();
+    const r=pfRisk(a.base,s.riskPct,e,sp,+q('#a4').value,(S[t]||{}).adr20);if(!t||!ms)return toast('Ticker and time are required');if(r.err)return toast(r.err);if(ms>Date.now()+6e4)return toast('Entry time is in the future');
+    const sh=+q('#a4').value||r.maxSh;if(!(sh>0))return toast('Share count is 0');if(r.over&&!confirm(`This risks ${nv(r.riskPct,2)}% of equity (limit ${s.riskPct}%). Save anyway?`))return;
+    q('#asave').disabled=true;if(!snap||snap.ticker!==t)snap=await pfSnapshot(t,ms);const shot=await pfShot(q('#a10').files[0]);const id=pfId();if(shot)await pfMediaPut(id+'_entry',shot);
+    s.tzMode=q('#atz').value;PF.st.trades.push({id,ticker:t,status:'open',setups:[...q('#a6').querySelectorAll('.on')].map(x=>x.textContent),tags:q('#a6b').value.split(',').map(x=>x.trim()).filter(Boolean),
+      reason:q('#a7').value,notes:q('#a8').value?[{ts:Date.now(),text:q('#a8').value}]:[],tx:[{id:pfId(),type:'buy',ts:ms,price:e,shares:sh,fee:+q('#a9').value||0}],initStop:sp,stops:[{ts:ms,price:sp,note:'Initial stop'}],
+      snapshot:snap,riskPctAtEntry:r.riskPct,equityAtEntry:a.base,shots:{entry:shot?id+'_entry':null,exit:null},created:Date.now()});
+    await pfSave();m.remove();toast('Trade saved on this device');PFTAB='Positions';pfRender()}}
+"""
