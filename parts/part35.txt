@@ -1,0 +1,117 @@
+# ================================================================== v11: Setups card on Home
+# Ready (pre-breakout) / Just broke out / Low-volume pullback / Extended, filtered by Theme Radar phase.
+V11_JS = r"""
+/* ================= v11: Setups on Home (breakout ready / just broke out / low-volume pullback / extended) =================
+   Uses existing scanner fields plus D11 (pivot, breakout-day low, SMA50 slope). Buy lists only include stocks whose
+   theme is Leading, Expanding or Emerging on the Theme Radar (never Weakening or Ending). Labels, not forecasts. */
+document.head.insertAdjacentHTML('beforeend',`<style>
+#sxbox .seg button{font-size:12px;padding:5px 8px}#sxbox td,#sxbox th{padding:4px 5px;font-size:12px;text-align:right}#sxbox td:first-child,#sxbox th:first-child{text-align:left}
+#sxbox tr[data-sx]{cursor:pointer}#sxbox .sxn{font-size:11px;color:var(--mut)}
+</style>`);
+var SXS=Object.assign({r:1,v:0.8,tab:'ready'},LS.get('sx_set',{}));
+const SX_OKPH=new Set(['lead','exp','early']);
+/* best Theme Radar phase for each stock: its themes first, its industry if it is in no theme */
+var SX_G=null;
+function sxGroups(){if(SX_G)return SX_G;const rank={lead:0,exp:1,early:2,quiet:3,weak:4,end:5},th={},ind={};
+  (D5.ign||[]).forEach(g=>{if(g.kind==='Sectors')return;let ph;try{ph=trPhase(g).ph}catch(e){return}const dst=g.kind==='Themes'?th:ind;
+    membersOf({kind:g.kind,name:g.name}).forEach(t=>{const c=dst[t];if(!c||rank[ph]<rank[c.ph])dst[t]={ph,name:g.name}})});
+  SX_G={};Object.keys(S).forEach(t=>{const g=th[t]||ind[t];if(g)SX_G[t]=g});return SX_G}
+const sxN=t=>(typeof D11!=='undefined'&&D11.s[t])||null;
+const sxA=(x,d=1)=>x==null||!isFinite(x)?'–':(x>0?'+':'')+x.toFixed(d);
+function sxLists(){const G=sxGroups(),L={ready:[],just:[],pb:[],ext:[]},ex={ready:0,just:0,pb:0};
+  D.stocks.forEach(s=>{if(!LIQ(s)||!s.adr20)return;const n=sxN(s.ticker),g=G[s.ticker],ok=g&&SX_OKPH.has(g.ph),a=s.adr20;
+    if(n&&n[0]){const piv=n[0],dist=(s.price/piv-1)*100/a;
+      if(s.status==='Basing'&&dist<0&&dist>=-SXS.r){if(ok)L.ready.push({s,g,dist,piv});else ex.ready++}
+      if(s.status==='Just broke out'||s.status==='Holding'){
+        const risk=n[1]?(s.price/n[1]-1)*100/a:null,row={s,g,dist,piv,low:n[1],ago:n[2],risk};
+        if(dist<=SXS.r){if(ok)L.just.push(row);else ex.just++}else L.ext.push(row)}}
+    /* low-volume pullback to a moving average inside an uptrend */
+    const e10=s.d_ema10,e20=s.d_ema20,s50=s.d_sma50,hi52=s['%_from_52w_high'];
+    if(s.RS>=70&&s50>0&&s50>e20&&n&&n[3]===1&&hi52!=null&&hi52>=-25&&s.d_hi20<=-a&&s.dryup!=null&&s.dryup<=SXS.v&&!(s.ep_ago!=null&&s.ep_ago<=1)){
+      const ma=[['EMA10',e10],['EMA20',e20],['SMA50',s50]].map(([k,d])=>[k,d/a]).filter(([,x])=>x>=-0.5&&x<=1).sort((p,q)=>Math.abs(p[1])-Math.abs(q[1]))[0];
+      if(ma){if(ok)L.pb.push({s,g,ma:ma[0],madist:ma[1],depth:s.d_hi20/a});else ex.pb++}}});
+  const bq=t=>{const e=typeof bqEval==='function'?bqEval(t):null;return e?e.cb.p+e.cq.p:-1};
+  L.ready.sort((x,y)=>bq(y.s.ticker)-bq(x.s.ticker)||y.s.RS-x.s.RS);L.just.sort((x,y)=>y.s.RS-x.s.RS);L.pb.sort((x,y)=>y.s.RS-x.s.RS);L.ext.sort((x,y)=>y.s.RS-x.s.RS);
+  return {L,ex}}
+const sxPh=g=>g?`<span class="tr-ph ${TR_PH[g.ph][2]}" style="font-size:9px">${TR_PH[g.ph][0]} ${esc5(g.name)}</span>`:'<span class="sxn">no group</span>';
+const sxBQ=t=>{const e=typeof bqEval==='function'?bqEval(t):null;return e?`${e.cb.p}/3 · ${e.cq.p}/4`:'–'};
+function sxRender(){const box=$('#sxbox');if(!box)return;const {L,ex}=sxLists(),T=SXS.tab,q=(D.regime||[]).find(r=>r.etf==='QQQ');
+  const tabs=[['ready','🎯 Ready',L.ready.length],['just','⏱ Just broke out',L.just.length],['pb','🌊 Pullback',L.pb.length],['ext','⛔ Extended',L.ext.length]];
+  const row=(r,cells)=>`<tr data-sx="${r.s.ticker}"><td><b>${r.s.ticker}</b> ${typeof eTag==='function'?eTag(r.s):''}<div>${sxPh(r.g)}</div></td>${cells}</tr>`;
+  const tbl={
+   ready:()=>`<tr><th>Stock</th><th>RS</th><th>To pivot</th><th>Pivot</th><th>BQ A · B</th></tr>`+L.ready.slice(0,15).map(r=>row(r,`<td>${r.s.RS}</td><td>${sxA(r.dist,2)} ADR</td><td>${r.piv.toFixed(2)}</td><td>${sxBQ(r.s.ticker)}</td>`)).join(''),
+   just:()=>`<tr><th>Stock</th><th>RS</th><th>vs pivot</th><th>Broke out</th><th>Breakout-day low</th></tr>`+L.just.slice(0,15).map(r=>row(r,`<td>${r.s.RS}</td><td>${sxA(r.dist,2)} ADR</td><td>${r.ago==null?'–':r.ago===0?'today':r.ago+'d ago'}</td><td>${r.low==null?'–':r.low.toFixed(2)+'<div class="sxn">'+sxA(r.risk,1)+' ADR away</div>'}</td>`)).join(''),
+   pb:()=>`<tr><th>Stock</th><th>RS</th><th>At</th><th>Off 20D high</th><th>Vol 5D/50D</th></tr>`+L.pb.slice(0,15).map(r=>row(r,`<td>${r.s.RS}</td><td>${r.ma} <span class="sxn">${sxA(r.madist,2)} ADR</span></td><td>${sxA(r.depth,1)} ADR</td><td>${(r.s.dryup*100).toFixed(0)}%</td>`)).join(''),
+   ext:()=>`<tr><th>Stock</th><th>RS</th><th>vs pivot</th><th>vs EMA20</th><th>Broke out</th></tr>`+L.ext.slice(0,15).map(r=>row(r,`<td>${r.s.RS}</td><td>${sxA(r.dist,1)} ADR</td><td>${sxA(r.s.d_ema20/r.s.adr20,1)} ADR</td><td>${r.ago==null?'–':r.ago===0?'today':r.ago+'d ago'}</td>`)).join('')}[T]();
+  const note={ready:`Basing, closed within ${SXS.r} ADR below the pivot (the scanner's 30-day high). Watchlist for the next session; entry only if price trades through the pivot. Sorted by Breakout Quality passes, then RS.`,
+   just:`Broke out in the last 10 sessions and still within ${SXS.r} ADR of the pivot. A stop under the breakout-day low is shown with its distance in ADR from the last close, so you can judge the risk.`,
+   pb:`Uptrend (close and EMA20 above a rising SMA50, RS ≥ 70, within 25% of the 52-week high), pulled back at least 1 ADR from the 20-day high, now between −0.5 and +1 ADR of EMA10, EMA20 or SMA50, on light volume (5-day average ≤ ${Math.round(SXS.v*100)}% of the 50-day average). Pullback Candidates, not reversal signals.`,
+   ext:`Broke out recently but already more than ${SXS.r} ADR above the pivot. Not a buy list: wait for a pullback or a new base. Shown for all themes.`}[T];
+  const nEx=ex[T]||0;
+  box.innerHTML=`<div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap"><h2 style="margin:0">🎯 Setups</h2><span class="sxn">Close ${esc5(D5.mkt.asof)}</span></div>
+   ${q&&q.state!=='GREEN'?`<div class="sxn" style="margin:4px 0;color:var(--a)">QQQ ${esc5(q.state)}: your rule says watchlist only for new longs.</div>`:''}
+   <div class="seg" style="margin:8px 0;display:flex;flex-wrap:wrap">${tabs.map(([k,n,c])=>`<button data-sxt="${k}" class="${k===T?'on':''}">${n} <b>${c}</b></button>`).join('')}</div>
+   ${(L[T]||[]).length?`<div class="tw"><table style="width:100%">${tbl}</table></div>${L[T].length>15?`<div class="sxn">Showing 15 of ${L[T].length}.</div>`:''}`:'<p class="mut">None today.</p>'}
+   <p class="sxn" style="margin:6px 0">${note}${T!=='ext'?` Theme filter: only Leading, Expanding or Emerging groups on the Theme Radar${nEx?` (${nEx} more excluded: weakening, ending, quiet or no group)`:''}.`:''} Tap a row for the Breakout Quality panel and chart.</p>
+   <details class="sxn"><summary>Settings (this device)</summary><div class="ctl" style="margin:6px 0;flex-wrap:wrap">Pivot window ADR <input class="num" id="sx-r" type="number" step="0.25" value="${SXS.r}" style="width:56px"> Pullback volume ≤ <input class="num" id="sx-v" type="number" step="0.05" value="${SXS.v}" style="width:56px"> × 50-day <button class="chip" id="sx-s">Save</button><button class="chip" id="sx-d">Defaults</button></div>
+   ADR = ADR20 (mean of High ÷ Low − 1, 20 sessions). Distances in ADR = % distance ÷ ADR20. Values from the last close; no intraday data.</details>`;
+  box.querySelectorAll('[data-sxt]').forEach(b=>b.onclick=()=>{SXS.tab=b.dataset.sxt;LS.set('sx_set',SXS);sxRender()});
+  box.querySelectorAll('[data-sx]').forEach(tr=>tr.onclick=e=>{if(e.target.closest('button,a'))return;eCard(tr.dataset.sx)});
+  $('#sx-s').onclick=()=>{const r=parseFloat($('#sx-r').value),v=parseFloat($('#sx-v').value);if(r>0)SXS.r=r;if(v>0)SXS.v=v;LS.set('sx_set',SXS);toast('Saved on this device');sxRender()};
+  $('#sx-d').onclick=()=>{SXS.r=1;SXS.v=0.8;LS.set('sx_set',SXS);sxRender()}}
+(function(){try{const box=el('div',{className:'card',id:'sxbox'});box.style.padding='12px';const tr=$('#trbox');if(tr)tr.after(box);else $('#pg-home').prepend(box);sxRender()}catch(e){console.error('Setups',e)}})();
+"""
+
+
+def setups_data(df, l, c):
+    """Per liquid stock: scanner pivot, low of the latest breakout session, sessions since it, SMA50 rising (vs 10 sessions ago)."""
+    N = len(c)
+    out = {}
+    liq = df[(df.avg_dollar_vol_M >= 5) & (df.price >= 5)]
+    for r in liq.to_dict("records"):
+        t = r["ticker"]
+        if t not in c:
+            continue
+        C, L = c[t].values, l[t].values
+        piv = r.get("pivot_px")
+        piv = None if piv is None or piv != piv else float(piv)
+        low = ago = None
+        if piv and r.get("status") in ("Just broke out", "Holding"):
+            for k in range(N - 1, max(N - 11, 1), -1):          # latest close above the pivot after a close at or below it
+                if C[k] == C[k] and C[k - 1] == C[k - 1] and C[k] > piv and C[k - 1] <= piv:
+                    low, ago = (None if L[k] != L[k] else round(float(L[k]), 4)), N - 1 - k
+                    break
+        s50 = pd.Series(C).rolling(50).mean().values
+        up = 1 if N > 60 and s50[-1] == s50[-1] and s50[-11] == s50[-11] and s50[-1] > s50[-11] else 0
+        out[t] = [None if piv is None else round(piv, 4), low, ago, up]
+    return {"s": out}
+
+
+_v11_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v11_build(u, o, h, l, c, v, themes, demo)
+    try:
+        D11 = setups_data(df, l, c)
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "function bqEval" in html and "function trPhase" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + "var D11=" + json.dumps(D11, separators=(",", ":")) + ";" + V11_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+            print(f"v11 Setups on Home: {len(D11['s'])} stocks")
+        else:
+            print("v11 Setups skipped: Breakout Quality or Theme Radar layer not present")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("v11 Setups failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
