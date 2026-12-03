@@ -1,0 +1,125 @@
+# ================================================================== v12: Surfing lines + SMA slope on Setups, SMA10/20 exit lines
+V12_JS = r"""
+/* ================= v12: Surfing lines + line slope on the Setups card · SMA10/SMA20 exit lines in Trading rules =================
+   D12.s[t] = [b10,b20,b50, todayBelow bits, rising bits, slope10, slope20]
+   b10/b20/b50 = closes below SMA10/20/50 in the 19 sessions before the last close · bit 1/2/4 = SMA10/20/50.
+   slope10 = SMA10 change over 5 sessions, slope20 = SMA20 change over 10 sessions, both in ADR20 per session.
+   Surfing = the fastest SMA the stock has held. Labels describe the past; they are not forecasts. */
+document.head.insertAdjacentHTML('beforeend',`<style>
+.sfb{display:inline-block;font-size:9px;font-weight:700;border-radius:6px;padding:1px 5px;margin:2px 4px 0 0}
+.sf10{background:#10261b;color:#5fd38d}.sf20{background:#0f1d33;color:#7fb0ff}.sf50{background:#22252b;color:#c9ced6}.sf0{background:#2a1312;color:#ff8a80}
+.sfr{font-size:9px;color:var(--mut)}.sfflat{color:#e0a43a}
+</style>`);
+Object.keys({al:1,fl:1,fm:0.05,sf:'any'}).forEach(k=>{if(SXS[k]===undefined)SXS[k]={al:1,fl:1,fm:0.05,sf:'any'}[k]});
+const SF_K=[10,20,50];
+function sfInfo(t){const n=typeof D12!=='undefined'&&D12.s[t];if(!n)return null;
+  let k=0;for(let i=0;i<3;i++){if(n[i]==null)continue;if(((n[3]>>i)&1)===0&&((n[4]>>i)&1)===1&&n[i]<=SXS.al){k=SF_K[i];break}}
+  return {k,b:[n[0],n[1],n[2]],sl10:n[5],sl20:n[6],flat:n[6]==null||n[6]<SXS.fm}}
+const sfPass=t=>{const f=sfInfo(t);if(!f)return {ok:false,why:'nd'};
+  if(SXS.sf!=='any'&&(!f.k||f.k>+SXS.sf))return {ok:false,why:'surf'};
+  if(SXS.fl&&f.flat)return {ok:false,why:'flat'};return {ok:true}};
+var SF_EX={};
+const _sfLists=sxLists;
+sxLists=function(){const R=_sfLists();SF_EX={};
+  ['ready','just','pb'].forEach(T=>{const keep=[];let a=0,b=0,c=0;R.L[T].forEach(r=>{const p=sfPass(r.s.ticker);if(p.ok)keep.push(r);else if(p.why==='flat')a++;else if(p.why==='surf')b++;else c++});
+    R.L[T]=keep;SF_EX[T]={flat:a,surf:b,nd:c}});
+  return R};
+function sfTag(t){const f=sfInfo(t);if(!f)return '<span class="sfr">line data N/A</span>';
+  const sl=x=>x==null?'–':(x>0?'+':'')+x.toFixed(2);
+  return `<span class="sfb sf${f.k}">${f.k?'🏄 SMA'+f.k:'no line held'}</span><span class="sfr ${f.flat?'sfflat':''}">SMA20 ${f.sl20!=null&&f.sl20>=SXS.fm?'↗':'→'} ${sl(f.sl20)} · SMA10 ${sl(f.sl10)} ADR/d</span>`}
+const _sfRender=sxRender;
+sxRender=function(){_sfRender();const box=$('#sxbox');if(!box)return;const T=SXS.tab;
+  box.querySelectorAll('tr[data-sx]').forEach(tr=>{const d=tr.querySelector('td div');if(d)d.insertAdjacentHTML('beforeend','<br>'+sfTag(tr.dataset.sx))});
+  const seg=box.querySelector('.seg');
+  if(seg)seg.insertAdjacentHTML('afterend',`<div class="ctl" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;margin:0 0 6px">
+    <label>🏄 Holding <select id="sf-sf">${[['any','any (no filter)'],['10','SMA10'],['20','SMA10 or SMA20'],['50','any of 10/20/50']].map(([v,n])=>`<option value="${v}"${String(SXS.sf)===v?' selected':''}>${n}</option>`).join('')}</select></label>
+    <label><input type="checkbox" id="sf-fl" ${SXS.fl?'checked':''}> Hide flat SMA20</label></div>`);
+  const ex=SF_EX[T],p=[...box.querySelectorAll('p.sxn')].pop();
+  if(p)p.insertAdjacentHTML('beforeend',` <b>Lines:</b> 🏄 = the fastest SMA (10, 20, 50) that is rising (vs 5 sessions ago), with the last close above it and at most ${SXS.al} close below it in the 19 sessions before. SMA20 slope = its change over 10 sessions in ADR per session; "flat" = below ${SXS.fm} ADR/d (Implementation Proxy for the 45° rule: chart angles depend on chart scaling).`+
+    (T!=='ext'&&ex&&(ex.flat||ex.surf||ex.nd)?` Hidden here by these filters: ${[ex.flat?ex.flat+' flat':'',ex.surf?ex.surf+' not holding the chosen line':'',ex.nd?ex.nd+' without line data':''].filter(Boolean).join(' · ')}.`:'')+(T==='ext'?' Line filters do not apply to this tab.':''));
+  const det=box.querySelector('details');
+  if(det)det.insertAdjacentHTML('beforeend',`<div class="ctl" style="margin:6px 0;flex-wrap:wrap">Closes below the line allowed (19 sessions) <input class="num" id="sf-al" type="number" min="0" max="5" step="1" value="${SXS.al}" style="width:48px"> Flat if SMA20 slope &lt; <input class="num" id="sf-fm" type="number" step="0.05" value="${SXS.fm}" style="width:56px"> ADR/d <button id="sf-s">Save lines</button> <button id="sf-d">Line defaults</button></div>`);
+  const sv=()=>{LS.set('sx_set',SXS);sxRender()};
+  $('#sf-sf').onchange=e=>{SXS.sf=e.target.value;sv()};
+  $('#sf-fl').onchange=e=>{SXS.fl=e.target.checked?1:0;sv()};
+  if($('#sf-s'))$('#sf-s').onclick=()=>{const a=parseInt($('#sf-al').value),m=parseFloat($('#sf-fm').value);if(a>=0&&a<=5)SXS.al=a;if(isFinite(m))SXS.fm=m;toast('Saved on this device');sv()};
+  if($('#sf-d'))$('#sf-d').onclick=()=>{Object.assign(SXS,{al:1,fl:1,fm:0.05,sf:'any'});sv()}};
+try{sxRender()}catch(e){console.error('Surf',e)}
+/* ---- Trading rules: SMA10 / SMA20 exit lines and a 10-day trail preset ---- */
+if(typeof RG_FLD!=='undefined'){RG_FLD.SMA10='d_sma10';RG_FLD.SMA20='d_sma20'}
+if(typeof rgSettings==='function'){const _sfSet=rgSettings;
+  rgSettings=function(){_sfSet.apply(this,arguments);const m=[...document.querySelectorAll('.pfm')].pop();if(!m)return;const o=rgO();
+    ['#r6','#r7'].forEach((id,i)=>{const s=m.querySelector(id);if(!s)return;['SMA20','SMA10'].forEach(v=>{if(![...s.options].some(x=>x.value===v))s.insertAdjacentHTML('afterbegin',`<option>${v}</option>`)});s.value=i?o.exit2:o.exit1});
+    const r7=m.querySelector('#r7');if(r7)r7.insertAdjacentHTML('afterend',`<p class="pfsm" style="margin:6px 0">🏄 <b>10-day trail</b>: sell 1/3–1/2 into strength yourself after 3–5 days, then hold the rest until a <b>close</b> below SMA10 (an intraday wick does not count). Slower, low-ADR stocks: SMA20. <button id="sf-tr10">Use SMA10 trail</button> <button id="sf-tr20">Use SMA20 trail</button></p>`);
+    const pr=v=>{m.querySelector('#r6').value='None';m.querySelector('#r7').value=v;toast('Set — press Save to keep it')};
+    m.querySelector('#sf-tr10').onclick=()=>pr('SMA10');m.querySelector('#sf-tr20').onclick=()=>pr('SMA20')}}
+"""
+
+
+def surf_data(df, c):
+    """Per liquid stock: closes below SMA10/20/50 in the 19 sessions before the last close, last-close-below bits,
+    rising bits (SMA now > SMA 5 sessions ago), SMA10 slope (5 sessions) and SMA20 slope (10 sessions) in ADR20 per session.
+    Only closes up to the last session are used."""
+    out = {}
+    liq = df[(df.avg_dollar_vol_M >= 5) & (df.price >= 5)]
+    tk = [t for t in liq.ticker if t in c]
+    if not tk or len(c) < 80:
+        return {"s": out, "win": 19}
+    C = c[tk]
+    sma = {k: C.rolling(k).mean() for k in (10, 20, 50)}
+    adr = dict(zip(liq.ticker, liq.adr20))
+    for t in tk:
+        x = C[t].values
+        if x[-1] != x[-1]:
+            continue
+        b, tb, ub = [], 0, 0
+        for i, k in enumerate((10, 20, 50)):
+            s = sma[k][t].values
+            w, sw = x[-20:-1], s[-20:-1]
+            if s[-1] != s[-1] or s[-6] != s[-6] or np.isnan(sw).any() or np.isnan(w).any():
+                b.append(None)
+                continue
+            b.append(int((w < sw).sum()))
+            if x[-1] < s[-1]:
+                tb |= 1 << i
+            if s[-1] > s[-6]:
+                ub |= 1 << i
+        a = adr.get(t)
+        s10, s20 = sma[10][t].values, sma[20][t].values
+
+        def slope(s, n):
+            if not a or a != a or s[-1] != s[-1] or s[-1 - n] != s[-1 - n] or s[-1 - n] <= 0:
+                return None
+            return round(float((s[-1] / s[-1 - n] - 1) * 100 / n / a), 3)
+        out[t] = b + [tb, ub, slope(s10, 5), slope(s20, 10)]
+    return {"s": out, "win": 19}
+
+
+_v12_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v12_build(u, o, h, l, c, v, themes, demo)
+    try:
+        D12 = surf_data(df, c)
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "function sxRender" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + "var D12=" + json.dumps(D12, separators=(",", ":")) + ";" + V12_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+            print(f"v12 Surfing lines: {len(D12['s'])} stocks")
+        else:
+            print("v12 Surfing skipped: Setups layer not present")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("v12 Surfing failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
