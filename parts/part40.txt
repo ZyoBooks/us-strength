@@ -24,6 +24,23 @@ TH_SEED_EVENTS = [{
             "statement to 2 Dec 2026; 3 Dec was the follow-through in pre-market. The NSA's own release was not "
             "located. Base = close of the session before the event date."}]
 
+# ---- v16 label fixes (applied to the page JS from part39)
+for _a, _b in [
+        ("'Theme Radar<small>which themes are igniting · score · life cycle · events</small>'",
+         "'Theme Lab<small>ignition score · life cycle · discover · events</small>'"),
+        ("page('thr','Theme Radar')", "page('thr','Theme Lab')"),
+        ("Pre-market today (median of", "Pre-market ${D16.asof} (median of"),
+        ("Today's pre-market 04:00–09:30 ET vs prior regular close", "Pre-market of ${D16.asof} (04:00–09:30 ET) vs the prior regular close"),
+        ("After hours 16:00 ET → build", "After hours of ${D16.asof} 16:00 ET → build"),
+        ("vs today's regular close", "vs that day's regular close"),
+        ("(${E.preN} stocks, ${(E.preV/1e6).toFixed(2)}M shares)", "(${E.preN} stocks${E.preV?', '+(E.preV/1e6).toFixed(2)+'M shares':', volume not reported'})"),
+        ("(${E.ahN} stocks, ${(E.ahV/1e6).toFixed(2)}M shares)", "(${E.ahN} stocks${E.ahV?', '+(E.ahV/1e6).toFixed(2)+'M shares':', volume not reported'})"),
+        ("(${(m.pre[2]/1e3).toFixed(0)}k sh, last ${m.pre[3]})", "(${m.pre[2]?(m.pre[2]/1e3).toFixed(0)+'k sh':'vol n/a'}, last ${m.pre[3]})"),
+        ("(${(m.ah[2]/1e3).toFixed(0)}k sh, last ${m.ah[3]})", "(${m.ah[2]?(m.ah[2]/1e3).toFixed(0)+'k sh':'vol n/a'}, last ${m.ah[3]})")]:
+    if _a not in V16_JS:
+        print("v16 label fix not applied:", _a[:40])
+    V16_JS = V16_JS.replace(_a, _b)
+
 _v16_download_prices = download_prices
 
 
@@ -215,8 +232,8 @@ def theme_radar(df, u, o, h, l, c, v, themes, demo):
     os.makedirs(TH_DIR, exist_ok=True)
     with open(os.path.join(TH_DIR, "f.json"), "w") as f:
         json.dump({"d": dates, "t": feat}, f, separators=(",", ":"))
-    try:  # px files for ETF members so the Event Tracker can use them too
-        write_px(o, h, l, c, [e for m in etf.values() for e in m])
+    try:  # px files for every basket ticker (incl. ETFs) so the Event Tracker can use them too
+        write_px(o, h, l, c, sorted(t for t in basket_tk if t in c))
     except Exception as e:
         print("v16 px for ETFs skipped:", repr(e))
     disc = {"groups": [], "n_cand": 0, "rule": ""}
