@@ -18,7 +18,7 @@ jobs:
         with: { python-version: "3.12" }
       - run: pip install yfinance pandas numpy lxml requests
       - name: Assemble script in numeric order
-        run: for i in $(seq 1 40); do f=parts/part$i.txt; if [ -f "$f" ]; then cat "$f"; fi; done > us_rs_scanner.py
+        run: for i in $(seq 1 60); do f=parts/part$i.txt; if [ -f "$f" ]; then cat "$f"; fi; done > us_rs_scanner.py
       - id: scan
         run: python us_rs_scanner.py
       - run: cp scanner_output/dashboard.html scanner_output/index.html
