@@ -1,0 +1,228 @@
+# ================================================================== v13: Catalyst filter on Setups
+V13_JS = r"""
+/* ================= v13: Catalyst filter on the Setups card =================
+   D13.s[t] = [ago, move%, vol×, gap%, catalyst-day low, earnings-linked 0/1, holding 0/1]
+   Catalyst day = the latest session in the last 60 with close-to-close ≥ +5% on ≥ 2× the 50-day average volume
+   (an earnings-linked one is preferred when there is one). Earnings-linked = that session is the report date or the
+   session after it (reports from Yahoo's earnings history). Holding = last close ≥ the catalyst day's low. Facts, not forecasts. */
+document.head.insertAdjacentHTML('beforeend',`<style>
+.ctb{display:inline-block;font-size:9px;font-weight:700;border-radius:6px;padding:1px 5px;margin:2px 4px 0 0;background:#2a2110;color:#f2c14e}
+.ctb.any{background:#22252b;color:#c9ced6}.ctw{color:#ff8a80}.htfb{display:inline-block;font-size:9px;font-weight:700;border-radius:6px;padding:1px 5px;margin:2px 4px 0 0;background:#1d1433;color:#c792ea}
+</style>`);
+[['ct',0],['cty','earn'],['cdays',60],['chold',1]].forEach(([k,v])=>{if(SXS[k]===undefined)SXS[k]=v});
+function ctInfo(t){const n=typeof D13!=='undefined'&&D13.s[t];if(!n)return null;
+  const s=S[t]||{},x=s._e&&s._e.x;return {ago:n[0],move:n[1],volx:n[2],gap:n[3],low:n[4],earn:n[5]===1,hold:n[6]===1,surp:x?x[11]:null,eg0:x?x[5]:null}}
+function ctWhy(t){const c=ctInfo(t);if(!c||c.ago>SXS.cdays)return 'none';
+  if(SXS.cty==='earn'&&!(c.earn&&c.gap!=null&&c.gap>0))return 'type';
+  if(SXS.chold&&!c.hold)return 'faded';return ''}
+var CT_EX={};
+const _ctLists=sxLists;
+sxLists=function(){const R=_ctLists();CT_EX={};if(!SXS.ct)return R;
+  ['ready','just','pb'].forEach(T=>{const e={none:0,type:0,faded:0};R.L[T]=R.L[T].filter(r=>{const w=ctWhy(r.s.ticker);if(w)e[w]++;return !w});CT_EX[T]=e});
+  return R};
+function ctTag(t){const c=ctInfo(t),s=S[t]||{};let h=s.htf?'<span class="htfb">HTF</span>':'';
+  if(!c||c.ago>SXS.cdays)return h;const p=(x,d=1)=>x==null?'–':(x>0?'+':'')+(+x).toFixed(d);
+  const bad=(c.surp!=null&&c.surp<0)||(c.eg0!=null&&c.eg0<0);
+  return h+`<span class="ctb ${c.earn?'':'any'}">⚡ ${c.earn?'Earnings':'Big move'} ${c.ago===0?'today':c.ago+'d ago'}</span><span class="sfr">${p(c.move)}% · gap ${p(c.gap)}% · ${c.volx==null?'–':c.volx.toFixed(1)}× vol · ${c.hold?'holding above that day\'s low':'<span class="ctw">below that day\'s low</span>'}${c.earn?` · surprise ${p(c.surp)}% · EPS YoY ${p(c.eg0,0)}%`:''}${bad?' <span class="ctw">⚠ weak numbers</span>':''}</span>`}
+const _ctRender=sxRender;
+sxRender=function(){_ctRender();const box=$('#sxbox');if(!box)return;const T=SXS.tab;
+  box.querySelectorAll('tr[data-sx]').forEach(tr=>{const d=tr.querySelector('td div');const g=ctTag(tr.dataset.sx);if(d&&g)d.insertAdjacentHTML('beforeend','<br>'+g)});
+  const fl=$('#sf-fl'),row=fl&&fl.closest('.ctl');
+  if(row)row.insertAdjacentHTML('beforeend',`<label><input type="checkbox" id="ct-on" ${SXS.ct?'checked':''}> ⚡ Catalyst only</label>`);
+  const p0=[...box.querySelectorAll('p.sxn')].pop(),ex=CT_EX[T];let p=null;
+  if(p0){const k=p0.innerHTML.indexOf(' <b>Lines:</b>');let rest=k>=0?p0.innerHTML.slice(k):'';if(k>=0)p0.innerHTML=p0.innerHTML.slice(0,k);
+    const hm=rest.match(/ Hidden here by these filters:[^]*?\.(?= |$)/);if(hm){rest=rest.replace(hm[0],'');p0.insertAdjacentHTML('beforeend',hm[0].replace('Hidden here by these filters','Hidden by the line filters'))}
+    p0.insertAdjacentHTML('afterend',`<details class="sxn" style="margin:0 0 6px"><summary>How the line &amp; catalyst filters work</summary><p class="sxn" style="margin:4px 0">${rest}</p></details>`);p=p0.nextElementSibling.querySelector('p')}
+  if(p)p.insertAdjacentHTML('beforeend',` <b>Catalyst:</b> ⚡ = the latest day in the last 60 sessions that closed ≥ +5% on ≥ 2× the 50-day average volume; "Earnings" = that day is the report day or the next session, from Yahoo's earnings history. Gap = open vs prior close. HTF = the scanner's high-tight-flag flag (≥ 90% rise in 40 sessions, within 25% of the high, 10-day range < 25%). Catalyst only = ${SXS.cty==='earn'?'an earnings day that gapped up':'any such day'} within ${SXS.cdays} sessions${SXS.chold?', last close still above that day\'s low':''}.`);
+  if(p0&&SXS.ct&&T!=='ext'&&ex)p0.insertAdjacentHTML('beforeend',` Hidden by the catalyst filter: ${[ex.none?ex.none+' no catalyst':'',ex.type?ex.type+' not an earnings gap':'',ex.faded?ex.faded+' below the catalyst-day low':''].filter(Boolean).join(' · ')||'none'}.`);
+  const det=box.querySelector('details');
+  if(det)det.insertAdjacentHTML('beforeend',`<div class="ctl" style="margin:6px 0;flex-wrap:wrap">Catalyst <select id="ct-ty"><option value="earn"${SXS.cty==='earn'?' selected':''}>earnings gap</option><option value="any"${SXS.cty==='any'?' selected':''}>any big move</option></select> within <input class="num" id="ct-d" type="number" min="1" max="60" step="1" value="${SXS.cdays}" style="width:52px"> sessions <label><input type="checkbox" id="ct-h" ${SXS.chold?'checked':''}> must hold the catalyst-day low</label> <button id="ct-s">Save catalyst</button> <button id="ct-df">Catalyst defaults</button></div>`);
+  const sv=()=>{LS.set('sx_set',SXS);sxRender()};
+  if($('#ct-on'))$('#ct-on').onchange=e=>{SXS.ct=e.target.checked?1:0;sv()};
+  if($('#ct-s'))$('#ct-s').onclick=()=>{const d=parseInt($('#ct-d').value);if(d>=1&&d<=60)SXS.cdays=d;SXS.cty=$('#ct-ty').value;SXS.chold=$('#ct-h').checked?1:0;toast('Saved on this device');sv()};
+  if($('#ct-df'))$('#ct-df').onclick=()=>{Object.assign(SXS,{ct:0,cty:'earn',cdays:60,chold:1});sv()}};
+try{sxRender()}catch(e){console.error('Catalyst',e)}
+"""
+
+
+CT_LOOK = 60           # sessions searched for a catalyst day
+CT_MOVE = 5.0          # close-to-close % on the catalyst day
+CT_VOLX = 2.0          # volume vs the 50-day average before that day
+
+
+def _earn_dates(r):
+    """Report dates from the stored EPS history plus the last known report date (strings YYYY-MM-DD)."""
+    ds = set()
+    h = r.get("eps_hist")
+    if isinstance(h, str) and h:
+        for p in h.split(";"):
+            d = p.split(":")[0].strip()
+            if len(d) == 10:
+                ds.add(d)
+    le = r.get("last_earn")
+    if isinstance(le, str) and len(le) == 10:
+        ds.add(le)
+    return ds
+
+
+def catalyst_data(df, o, h, l, c, v):
+    """Latest catalyst day in the last CT_LOOK sessions per liquid stock (earnings-linked preferred).
+    Uses only sessions up to the last close."""
+    out = {}
+    liq = df[(df.avg_dollar_vol_M >= 5) & (df.price >= 5)]
+    tk = [t for t in liq.ticker if t in c and t in v and t in o and t in l]
+    N = len(c)
+    if not tk or N < CT_LOOK + 55:
+        return {"s": out, "look": CT_LOOK}
+    dates = [d.strftime("%Y-%m-%d") for d in c.index]
+    for r in liq.to_dict("records"):
+        t = r["ticker"]
+        if t not in tk:
+            continue
+        C, O, L, V = c[t].values, o[t].values, l[t].values, v[t].values
+        avg = pd.Series(V).rolling(50).mean().shift(1).values
+        ed = _earn_dates(r)
+        # trading-session index of each report: the report date, or the next session if it fell on a non-trading day
+        eidx = set()
+        d0 = dates[N - CT_LOOK - 2]
+        for d in ed:
+            if d < d0:
+                continue
+            j = next((i for i in range(N - CT_LOOK - 2, N) if dates[i] >= d), None)
+            if j is not None:
+                eidx.add(j)
+        best = None
+        for k in range(N - 1, N - 1 - CT_LOOK, -1):
+            if not (C[k] == C[k] and C[k - 1] == C[k - 1] and C[k - 1] > 0 and avg[k] == avg[k] and avg[k] > 0):
+                continue
+            mv = (C[k] / C[k - 1] - 1) * 100
+            vx = V[k] / avg[k]
+            if mv < CT_MOVE or vx < CT_VOLX:
+                continue
+            earn = 1 if (k in eidx or (k - 1) in eidx) else 0
+            cand = (k, mv, vx, earn)
+            if best is None:
+                best = cand
+            if earn:
+                best = cand
+                break
+        if best is None:
+            continue
+        k, mv, vx, earn = best
+        gap = (O[k] / C[k - 1] - 1) * 100 if O[k] == O[k] else None
+        low = float(L[k]) if L[k] == L[k] else None
+        hold = 1 if (low is not None and C[-1] == C[-1] and C[-1] >= low) else 0
+        out[t] = [int(N - 1 - k), round(float(mv), 1), round(float(vx), 1), None if gap is None else round(float(gap), 1),
+                  None if low is None else round(low, 4), earn, hold]
+    return {"s": out, "look": CT_LOOK}
+
+
+_v13_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v13_build(u, o, h, l, c, v, themes, demo)
+    try:
+        D13 = catalyst_data(df, o, h, l, c, v)
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "function sfInfo" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + "var D13=" + json.dumps(D13, separators=(",", ":")) + ";" + V13_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+            print(f"v13 Catalyst: {len(D13['s'])} stocks with a catalyst day in {CT_LOOK} sessions")
+        else:
+            print("v13 Catalyst skipped: Surfing layer not present")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("v13 Catalyst failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+# ================================================================== v14: Journal review tags + analytics
+V14_JS = r"""
+/* ================= v14: Journal review tags (energy, plan, catalyst, mistakes) + Analytics by those tags =================
+   Stored only in this browser with the trade (IndexedDB). tr.jx = {energy:1-5, plan:'yes'|'no', cat:'...', catAuto:{...}} at entry;
+   tr.mist = [...] at exit. Analytics groups closed trades by these tags (expectancy in R, sample size shown). */
+document.head.insertAdjacentHTML('beforeend',`<style>.jxc span{display:inline-block;margin:3px 4px 0 0;padding:4px 8px;border:1px solid #333a44;border-radius:12px;font-size:12px;cursor:pointer}.jxc span.on{background:#1f3a5c;border-color:#4d8fe8;color:#fff}</style>`);
+const JX_CAT=['Earnings beat + gap up','Raised guidance','News / contract / FDA','Sector or theme move','No catalyst'];
+const JX_MIST=['Chased (entry extended)','No stop / moved stop down','Sold too early','Held past my stop','Position too big','Revenge / FOMO trade','Bought while QQQ RED','Theme was ending','Entered before earnings','No mistake'];
+const JX_E=['1 exhausted','2 tired','3 ok','4 good','5 sharp'];
+var JX_PEND=null;
+function jxChips(id,list,sel,multi){return `<div class="pfc jxc" id="${id}" data-multi="${multi?1:0}">${list.map(x=>`<span class="${[].concat(sel||[]).includes(x)?'on':''}">${x}</span>`).join('')}</div>`}
+function jxWire(root){root.querySelectorAll('.jxc').forEach(g=>g.querySelectorAll('span').forEach(x=>x.onclick=()=>{
+  if(g.dataset.multi!=='1')g.querySelectorAll('span').forEach(y=>{if(y!==x)y.classList.remove('on')});x.classList.toggle('on');
+  if(g.id.includes('mist')&&x.textContent==='No mistake'&&x.classList.contains('on'))g.querySelectorAll('span').forEach(y=>{if(y!==x)y.classList.remove('on')});
+  if(g.id.includes('mist')&&x.textContent!=='No mistake')g.querySelectorAll('span').forEach(y=>{if(y.textContent==='No mistake')y.classList.remove('on')})}))}
+const jxSel=(root,id)=>[...root.querySelectorAll('#'+id+' span.on')].map(x=>x.textContent);
+function jxAutoCat(t){try{const c=typeof ctInfo==='function'?ctInfo(t):null;if(!c)return null;return {ago:c.ago,earn:c.earn,gap:c.gap,move:c.move,hold:c.hold,surp:c.surp,eg0:c.eg0,asof:D5&&D5.mkt?D5.mkt.asof:D.asof}}catch(e){return null}}
+function jxEntryHTML(t,jx){const a=jxAutoCat(t);jx=jx||{};const sug=jx.cat||(a&&a.earn&&a.gap>0&&a.ago<=60?'Earnings beat + gap up':null);
+  return `<div id="jxbox"><label>⚡ Catalyst ${a?`<span class="pfsm">· scanner (last close): ${a.earn?'earnings':'big move'} day ${a.ago} sessions ago, gap ${a.gap==null?'–':a.gap.toFixed(1)}%${a.surp!=null?', surprise '+a.surp.toFixed(1)+'%':''}</span>`:'<span class="pfsm">· scanner: no catalyst day in 60 sessions</span>'}</label>${jxChips('jxcat',JX_CAT,sug,false)}
+   <label>Energy / focus right now</label>${jxChips('jxen',JX_E,jx.energy?JX_E[jx.energy-1]:null,false)}
+   <label>Is this trade in my written plan?</label>${jxChips('jxplan',['Yes, A-grade plan trade','No, impulse / off-plan'],jx.plan==='yes'?'Yes, A-grade plan trade':jx.plan==='no'?'No, impulse / off-plan':null,false)}</div>`}
+function jxReadEntry(root,t){const e=jxSel(root,'jxen')[0],p=jxSel(root,'jxplan')[0];
+  return {cat:jxSel(root,'jxcat')[0]||null,energy:e?+e[0]:null,plan:p?(p.startsWith('Yes')?'yes':'no'):null,catAuto:jxAutoCat(t)}}
+/* Add Trade: extra fields; values are attached to the trade the original Save creates */
+if(typeof pfAddTrade==='function'){const _jxAdd=pfAddTrade;pfAddTrade=function(pre){_jxAdd.apply(this,arguments);const m=[...document.querySelectorAll('.pfm')].pop();if(!m)return;
+  const sn=m.querySelector('#asnap');if(!sn)return;sn.insertAdjacentHTML('beforebegin',jxEntryHTML(pre?pre.ticker:''));jxWire(m);
+  const tk=m.querySelector('#a1');if(tk)tk.addEventListener('change',()=>{const b=m.querySelector('#jxbox'),keep=jxReadEntry(m,'');b.outerHTML=jxEntryHTML(tk.value.trim().toUpperCase(),{energy:keep.energy,plan:keep.plan});jxWire(m)});
+  const sv=m.querySelector('#asave');if(sv)sv.addEventListener('click',()=>{JX_PEND={t:(m.querySelector('#a1').value||'').trim().toUpperCase(),v:jxReadEntry(m,(m.querySelector('#a1').value||'').trim().toUpperCase()),at:Date.now()}},true)}}
+if(typeof pfSave==='function'){const _jxSave=pfSave;pfSave=async function(){if(JX_PEND){const tr=PF.st.trades[PF.st.trades.length-1];
+    if(tr&&!tr.jx&&tr.ticker===JX_PEND.t&&tr.created&&tr.created>=JX_PEND.at-1000)tr.jx=JX_PEND.v;if(tr&&tr.jx)JX_PEND=null}
+  return _jxSave.apply(this,arguments)}}
+/* Full Exit: mistakes */
+if(typeof pfAction==='function'){const _jxAct=pfAction;pfAction=function(act,tr){const r=_jxAct.apply(this,arguments);if(act!=='Full Exit'&&act!=='Partial Sell')return r;
+  const m=[...document.querySelectorAll('.pfm')].pop(),pa=m&&m.querySelector('.pfa');if(!pa)return r;
+  pa.insertAdjacentHTML('beforebegin',`<label>Mistakes in this trade (tap all that apply)${act==='Partial Sell'?' <span class="pfsm">· saved only if this sale closes the position</span>':''}</label>${jxChips('jxmist',JX_MIST,tr.mist||[],true)}`);jxWire(m);
+  const sv=m.querySelector('#xs');if(sv)sv.addEventListener('click',()=>{const v=jxSel(m,'jxmist');if(v.length)tr.mist=v},true);return r}}
+/* Details: edit the review tags later (also for trades added before this version or by CSV) */
+if(typeof pfDetails==='function'){const _jxDet=pfDetails;pfDetails=async function(tr){const r=await _jxDet.apply(this,arguments);const m=[...document.querySelectorAll('.pfm')].pop();if(!m)return r;
+  const f=m.querySelector('.pff');if(!f)return r;
+  f.insertAdjacentHTML('beforeend',`<h4>📊 Review tags</h4>${jxEntryHTML(tr.ticker,tr.jx)}<label>Mistakes</label>${jxChips('jxmist',JX_MIST,tr.mist||[],true)}<div class="pfa"><button id="jxsv">Save review tags</button></div>`);jxWire(m);
+  m.querySelector('#jxsv').onclick=async()=>{const v=jxReadEntry(m,tr.ticker);if(tr.jx&&tr.jx.catAuto)v.catAuto=tr.jx.catAuto;tr.jx=v;tr.mist=jxSel(m,'jxmist');await pfSave();toast('Review tags saved')};return r}}
+/* Analytics */
+if(typeof pfAnalytics==='function'){const _jxAn=pfAnalytics;pfAnalytics=async function(b){await _jxAn(b);const rs=await pfRows();if(!rs.length)return;
+  const jx=r=>r.tr.jx||{},nr='Not recorded';
+  const mist=r=>r.tr.mist&&r.tr.mist.length?r.tr.mist:[nr];
+  const any=r=>!r.tr.mist||!r.tr.mist.length?nr:r.tr.mist.includes('No mistake')?'No mistake':'At least one mistake';
+  const en=r=>jx(r).energy==null?nr:jx(r).energy<=2?'Energy 1–2 (tired)':jx(r).energy===3?'Energy 3':'Energy 4–5 (sharp)';
+  const pl=r=>jx(r).plan==null?nr:jx(r).plan==='yes'?'In my plan':'Impulse / off-plan';
+  const cat=r=>jx(r).cat||nr;
+  const auto=r=>{const a=jx(r).catAuto;if(!a)return nr;return a.earn&&a.gap>0?'Earnings gap in the 60 sessions before':a.ago!=null?'Other big-move day in 60 sessions':'No catalyst day'};
+  const cost={};rs.forEach(r=>(r.tr.mist||[]).filter(x=>x!=='No mistake').forEach(x=>{cost[x]=(cost[x]||0)+(r.R||0)}));
+  const cl=Object.entries(cost).filter(([,v])=>v<0).sort((a,b)=>a[1]-b[1]);
+  b.insertAdjacentHTML('beforeend',`<h3>🧠 Process, energy & catalyst (your trades)</h3>
+   ${cl.length?`<div class="pfw y"><b>Cost of mistakes so far</b> (sum of R of the trades tagged with each mistake): ${cl.map(([k,v])=>`${esc5(k)} <b>${rr(v)}</b>`).join(' · ')}</div>`:''}`
+   +pfGroupTable('Mistakes: any vs none',rs,any,['No mistake','At least one mistake',nr])
+   +pfGroupTable('By mistake (a trade can have several)',rs,mist)
+   +pfGroupTable('Plan vs impulse',rs,pl,['In my plan','Impulse / off-plan',nr])
+   +pfGroupTable('Energy at entry',rs,en,['Energy 4–5 (sharp)','Energy 3','Energy 1–2 (tired)',nr])
+   +pfGroupTable('Catalyst (your tag)',rs,cat,JX_CAT.concat([nr]))
+   +pfGroupTable('Catalyst (scanner, when the trade was saved)',rs,auto,['Earnings gap in the 60 sessions before','Other big-move day in 60 sessions','No catalyst day',nr])
+   +`<p class="pfsm">R = realized result ÷ initial risk. Expectancy = average R per trade. Groups with fewer than 10 trades are faded: too few to judge. These are associations in your own history, not cause and effect. Tags are saved when you add or fully close a trade, or later in Details → Review tags.</p>`)}}
+"""
+
+
+_v14_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v14_build(u, o, h, l, c, v, themes, demo)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "function pfAddTrade" in html and "function pfGroupTable" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + V14_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+            print("v14 Journal review tags: on")
+        else:
+            print("v14 Journal review tags skipped: Portfolio layer not present")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("v14 Journal failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
