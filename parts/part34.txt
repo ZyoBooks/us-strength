@@ -1,0 +1,255 @@
+# ================================================================== v10: Breakout Quality (Implementation Proxy)
+# Basic Setup Criteria + Breakout Quality Factors from the Qullamaggie 5R-winner study, setup-type separation,
+# stock panel, annotated chart and screener. Uses the existing split-adjusted daily prices only.
+V10_JS = r"""
+/* ================= v10: Breakout Quality (Implementation Proxy) =================
+   Reference study (Qullamaggie breakouts, winners ≥ 5R vs stopped-out trades): share of trades with each trait.
+   These are trait frequencies in two groups, NOT win probabilities. Counts are never turned into a probability or a score weight. */
+document.head.insertAdjacentHTML('beforeend',`<style>
+.bq{border:1px solid var(--line);border-radius:12px;padding:10px;margin:10px 0;background:#10141a}
+.bq h4{margin:10px 0 4px;font-size:13px}.bq-r{display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding:6px 0;border-top:1px solid var(--line);font-size:12px}
+.bq-r:first-of-type{border-top:0}.bq-v{color:var(--mut);font-size:11px;grid-column:1/3}
+.bqs{display:inline-block;min-width:58px;text-align:center;border-radius:6px;padding:1px 6px;font-size:10px;font-weight:700}
+.bq-PASS{background:#10261b;color:#5fd38d}.bq-FAIL{background:#2a1312;color:#ff8b80}.bq-NA{background:var(--chip);color:var(--mut)}.bq-PENDING{background:#2a2110;color:#f2c14e}
+.bq-cnt{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0}.bq-cnt div{flex:1;min-width:130px;background:var(--chip);border-radius:10px;padding:6px 8px;font-size:11px;color:var(--mut)}.bq-cnt b{display:block;font-size:18px;color:var(--txt)}
+.bq-ty{display:inline-block;border-radius:6px;padding:1px 7px;font-size:11px;font-weight:700;background:#132033;color:#8fb4ef}
+.bqf{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.bqf label{background:var(--chip);border:1px solid var(--line);border-radius:999px;padding:3px 9px;font-size:12px;display:flex;gap:5px;align-items:center}
+</style>`);
+const BQ_DEF={pm:50,base:5,quiet:2,ord:55,gap:0.5,mkt:5};
+var BQS=Object.assign({},BQ_DEF,LS.get('bq_set',{}));
+const BQ_TY={CB:'Classic Breakout',HTF:'High Tight Flag',PEB:'Post-EP Breakout',MP:'Momentum Pullback',EP:'Episodic Pivot',PEG:'Power Earnings Gap','':'No setup detected'};
+const BQ_APPLY=new Set(['CB','HTF','PEB']);
+const BQ_F=['mode','ty','adr','piv','entry','sma10','dist','base','depth','pm','ord','r20','r20a','gap','gapa','i_s','i_b0','i_p','i_e','i_q','earn'];
+function bqRow(t){const a=D10.s[t];if(!a)return null;const o={};BQ_F.forEach((k,i)=>o[k]=a[i]);return o}
+const bqN=(v,d=1)=>v==null?'N/A':(+v).toFixed(d);
+function bqEval(t){const r=bqRow(t);if(!r)return null;const today=r.mode===1,q=D10.mk[today?'today':'next'],st=(ok,na)=>na?'NA':ok?'PASS':'FAIL';
+  const basic=[
+   {k:'pm',n:'Prior Move ≥ '+BQS.pm+'% before base',w:'94% / 89%',v:r.pm==null?'N/A':`+${bqN(r.pm,0)}% (lowest low ${D10.win.pm} sessions before the base high → base high)`,s:st(r.pm>=BQS.pm,r.pm==null)},
+   {k:'base',n:'Base Duration ≥ '+(BQS.base/5)+' week',w:'92% / 89%',v:`${r.base} sessions ≈ ${(r.base/5).toFixed(1)} wk since the base high · depth ${bqN(r.depth)}% · study: bases often 3–4 wk`,s:st(r.base>=BQS.base,false)},
+   {k:'sma',n:'Entry Above SMA10',w:'99% / 95%',v:r.sma10==null||r.dist==null?'N/A':`entry ≈ ${r.entry.toFixed(2)} (${today?'max of open and pivot':'pivot'}) vs SMA10 ${r.sma10.toFixed(2)} = ${r.dist>0?'+':''}${bqN(r.dist,2)} ADR · study: typically ≈ 0.7 ADR`,s:st(r.dist>0,r.dist==null)}];
+  const qual=[
+   {k:'mkt',n:'Market Not Extended',w:'74% / 57% (+17 pp)',v:q==null?'N/A':`QQQ ${q>0?'+':''}${q.toFixed(1)}% over ${D10.win.quiet} sessions (limit < ${BQS.mkt}%) · separate from the QQQ regime`,s:st(q<BQS.mkt,q==null)},
+   {k:'quiet',n:'Quiet Last Month',w:'75% / 62% (+13 pp)',v:r.r20==null||r.r20a==null?'N/A':`${r.r20>0?'+':''}${bqN(r.r20)}% over ${D10.win.quiet} sessions = ${bqN(r.r20a,2)} ADR (limit < ${BQS.quiet} ADR)`,s:st(r.r20a<BQS.quiet,r.r20a==null)},
+   {k:'ord',n:'Orderly Advance',w:'93% / 82% (+11 pp)',v:r.ord==null?'N/A':`last fifth of the prior move = ${bqN(r.ord,0)}% of the whole move (limit < ${BQS.ord}%)`,s:st(r.ord<BQS.ord,r.ord==null)},
+   {k:'gap',n:'No Large Opening Gap',w:'85% / 74% (+11 pp)',v:today?(r.gap==null?'N/A':`open ${r.gap>0?'+':''}${bqN(r.gap,2)}% vs prior close = ${bqN(r.gapa,2)} ADR (limit < ${BQS.gap} ADR)`):'Next session has not opened — Pending (the previous open is never used instead)',s:today?st(r.gapa<BQS.gap,r.gapa==null):'PENDING'}];
+  const c=l=>({p:l.filter(x=>x.s==='PASS').length,f:l.filter(x=>x.s==='FAIL').length,na:l.filter(x=>x.s==='NA').length,pe:l.filter(x=>x.s==='PENDING').length});
+  return {r,today,q,ty:r.ty,apply:BQ_APPLY.has(r.ty),basic,qual,cb:c(basic),cq:c(qual)}}
+function bqItems(l){return l.map(x=>`<div class="bq-r"><b>${x.n}</b><span class="bqs bq-${x.s}">${x.s==='NA'?'N/A':x.s}</span><div class="bq-v">${x.v}<br>Study (winners ≥ 5R / stopped out): ${x.w}</div></div>`).join('')}
+function bqOther(e,s){const r=e.r;
+  if(e.ty==='EP'||e.ty==='PEG')return `<p class="note" style="margin:4px 0">Episodic pivots open with a large gap by nature, so the 7 breakout criteria are <b>not applied</b>. Facts: move day ${esc5(s.ep_date||'?')} ${s.ep_move!=null?'+'+s.ep_move.toFixed(1)+'%':''} on ${s.ep_vol!=null?s.ep_vol.toFixed(1)+'× avg volume':'? volume'} · ${s.ep_gap?'gap above prior high':'no full gap'} · state ${esc5(s.ep_state||'?')}${e.ty==='PEG'?' · earnings '+esc5(r.earn):r.earn?' · last earnings '+esc5(r.earn):' · earnings date unknown'}.</p>`;
+  if(e.ty==='MP')return `<p class="note" style="margin:4px 0">Momentum pullbacks are judged by where price sits after the run, so the breakout criteria are <b>not applied</b>. Facts: ${fmt(s.d_hi20)}% from the 20-day high · EMA10 ${fmt(s.d_ema10)}% · EMA20 ${fmt(s.d_ema20)}% · ADR20 ${bqN(s.adr20)}% · best 20-day move in 60 sessions ${bqN(s.power_move,0)}%.</p>`;
+  return `<p class="note" style="margin:4px 0">No breakout setup detected today. Values below assume an entry at the base high (pivot) and are shown for reference only.</p>`}
+function bqPanel(t){const e=bqEval(t),s=S[t];if(!e)return `<div class="bq"><b>Breakout Quality</b><p class="mut">N/A — not enough clean price history or below the liquidity filter.</p></div>`;
+  const r=e.r,full=e.apply||e.ty==='';
+  return `<div class="bq"><div style="display:flex;justify-content:space-between;gap:6px;align-items:center;flex-wrap:wrap"><b style="font-size:15px">Breakout Quality</b><span class="bq-ty">${BQ_TY[e.ty]}</span></div>
+   <div style="font-size:12px;margin:6px 0"><b>Hot Stock. Cool Setup.</b> Strong prior momentum, orderly advance, quiet consolidation, and a controlled entry. <span class="mut">The goal is not to predict every winner, but to find a universe with greater potential for exceptional winners.</span></div>
+   <div class="mut" style="font-size:11px">Data: close ${esc5(D10.asof)} · built ${esc5(D.meta&&D.meta.generated||'?')}${full?' · '+(e.today?'evaluated as today\'s breakout (entry session = '+esc5(D10.asof)+'; windows end at the prior close)':'evaluated for an entry at the pivot in the next session (windows end at the last close)'):''}</div>
+   ${e.apply||e.ty===''?'':bqOther(e,s)}
+   ${full?`${e.ty===''?bqOther(e,s):''}<div class="bq-cnt"><div>Basic Setup Criteria<b>${e.cb.p} / 3</b>${e.cb.na?e.cb.na+' N/A':''}</div><div>Breakout Quality Factors<b>${e.cq.p} / 4</b>${[e.cq.pe?e.cq.pe+' pending':'',e.cq.na?e.cq.na+' N/A':''].filter(Boolean).join(' · ')}</div></div>
+   <h4>A · Basic Setup Criteria</h4>${bqItems(e.basic)}<h4>B · Breakout Quality Factors</h4>${bqItems(e.qual)}`:
+   `<details><summary class="mut" style="font-size:12px">Breakout criteria values (reference only, not applied)</summary>${bqItems(e.basic)}${bqItems(e.qual)}</details>`}
+   <div id="bqch-${t}" style="margin-top:8px"><div class="mut" style="font-size:11px">Loading chart…</div></div>
+   <details class="mut" style="font-size:11px;margin-top:6px"><summary>Formulas & limits (Implementation Proxy)</summary>
+   ADR = mean of (High ÷ Low − 1) over ${D10.win.adr} sessions ending at the prior close. Base high (pivot) = highest high in the last ${D10.win.base} sessions before the entry session; base duration = sessions after it. Prior move = lowest low in the ${D10.win.pm} sessions before the base high → base high. Orderly = (base high − close at the start of the last fifth of that move, by sessions) ÷ (base high − start low). Quiet = close-to-close change over ${D10.win.quiet} sessions ÷ ADR. Market = QQQ close-to-close over ${D10.win.quiet} sessions. Gap = entry-day open ÷ prior close − 1, in % and ADR. Entry proxy = pivot, or the open if it gapped above the pivot; SMA10 uses the 10 closes before the entry session (no same-day close or low).
+   Prices: Yahoo daily, split/dividend-adjusted. The original study does not publish its base, prior-move or ADR definitions; these windows are this app's proxy. Thresholds can be changed in the Breakout Quality page. Pass counts are not win probabilities and the study did not test the criteria in combination. Setup types come from existing scanner flags (EP: ≥5% on ≥2× volume; Power Earnings Gap = EP with a full gap within one session of a known earnings date; HTF flag; Post-EP Breakout = EP 2–20 sessions ago still holding and at/near a breakout).</details></div>`}
+/* ---- annotated chart from the price file ---- */
+var BQAN=LS.get('bq_ann',true);
+async function bqChart(t){const host=document.getElementById('bqch-'+t);if(!host)return;const px=await pfPx(t),ds=await pfDates(),r=bqRow(t);
+  if(!px||!ds.length||!r){host.innerHTML='<div class="mut" style="font-size:11px">No price file for this ticker.</div>';return}
+  const L=px.c.length,i0=Math.max(0,Math.min(r.i_s==null?L-100:r.i_s-4,L-90),L-180),n=L-i0,W=600,H=270,P=46;
+  const hs=px.h.slice(i0),ls=px.l.slice(i0),vv=[...hs,...ls].filter(x=>x!=null),hi=Math.max(...vv),lo=Math.min(...vv);
+  const T=30,x=i=>4+(i-i0+0.5)*(W-P-8)/n,y=v=>T+(hi-v)/(hi-lo||1)*(H-T-30),cw=Math.max(1,(W-P-8)/n*0.6);
+  const sma=k=>px.c.map((_,i)=>{if(i<k-1)return null;let s=0;for(let j=i-k+1;j<=i;j++){if(px.c[j]==null)return null;s+=px.c[j]}return s/k});
+  const s10=sma(10),s20=sma(20);let g=`<svg viewBox="0 0 ${W} ${H}" width="100%" style="display:block">`;
+  for(let k=0;k<5;k++){const v=lo+(hi-lo)*k/4;g+=`<line x1="4" x2="${W-P}" y1="${y(v)}" y2="${y(v)}" stroke="#242830"/><text x="${W-P+3}" y="${y(v)+3}" fill="#8a909a" font-size="10">${v.toFixed(v<10?2:0)}</text>`}
+  const an=BQAN,band=(a,b,col,lab,yy)=>{if(a==null||b==null)return '';const xa=x(Math.max(a,i0))-(W-P-8)/n/2,xb=x(b)+(W-P-8)/n/2;const R=xa>(W-P)/2;return `<rect x="${xa}" y="${T}" width="${Math.max(1,xb-xa)}" height="${H-T-30}" fill="${col}"/><text x="${R?xb-2:xa+2}" y="${yy}" fill="#c9ced6" font-size="10" text-anchor="${R?'end':'start'}">${lab}</text>`};
+  if(an){g+=band(r.i_q,r.i_p,'rgba(242,193,78,.07)',`Quiet ${D10.win.quiet}d: ${r.r20==null?'N/A':(r.r20>0?'+':'')+r.r20.toFixed(1)+'% = '+bqN(r.r20a,2)+' ADR'}`,H-34);
+    g+=band(r.i_b0,r.i_p,'rgba(77,143,232,.12)',`Base ${r.base} sessions ≈ ${(r.base/5).toFixed(1)} wk`,H-46)}
+  for(let i=i0;i<L;i++){if(px.c[i]==null||px.o[i]==null)continue;const up=px.c[i]>=px.o[i],col=up?'#34c27a':'#e5534b',xx=x(i);
+    g+=`<line x1="${xx}" x2="${xx}" y1="${y(px.h[i])}" y2="${y(px.l[i])}" stroke="${col}" stroke-width="0.8"/>`;const a=y(Math.max(px.o[i],px.c[i])),b=y(Math.min(px.o[i],px.c[i]));g+=`<rect x="${xx-cw/2}" y="${a}" width="${cw}" height="${Math.max(0.8,b-a)}" fill="${col}"/>`}
+  const line=(arr,col)=>`<polyline fill="none" stroke="${col}" stroke-width="1.3" points="${arr.slice(i0).map((v,k)=>v==null?'':`${x(i0+k)},${y(v)}`).join(' ')}"/>`;
+  g+=line(s10,'#e0a43a')+line(s20,'#4d8fe8');
+  if(an){if(r.i_s!=null&&r.i_b0!=null&&r.i_s>=i0){const xa=x(r.i_s),ya=y(px.l[r.i_s]),xb=x(r.i_b0),yb=y(r.piv);
+      g+=`<line x1="${xa}" y1="${ya}" x2="${xb}" y2="${yb}" stroke="#5fd38d" stroke-dasharray="4 3" stroke-width="1.4"/><circle cx="${xa}" cy="${ya}" r="3" fill="#5fd38d"/><circle cx="${xb}" cy="${yb}" r="3" fill="#5fd38d"/><text x="${(xa+xb)/2}" y="${(ya+yb)/2-6}" fill="#5fd38d" font-size="11" text-anchor="middle">Prior move +${bqN(r.pm,0)}%</text>`}
+    if(r.piv!=null)g+=`<line x1="${x(r.i_b0??i0)}" x2="${W-P}" y1="${y(r.piv)}" y2="${y(r.piv)}" stroke="#c9ced6" stroke-dasharray="2 3"/><text x="${W-P-2}" y="${Math.max(24,y(r.piv)-4)}" fill="#c9ced6" font-size="10" text-anchor="end">pivot ${r.piv.toFixed(2)} · ${r.dist==null?'N/A':(r.dist>0?'+':'')+r.dist.toFixed(2)+' ADR vs SMA10'}</text>`;
+    if(r.i_e!=null){const xe=x(r.i_e);g+=`<path d="M${xe-5},${y(px.h[r.i_e])-6} L${xe+5},${y(px.h[r.i_e])-6} L${xe},${y(px.h[r.i_e])-1}Z" fill="#8fb4ef"/><text x="${W-P-2}" y="12" fill="#8fb4ef" font-size="10" text-anchor="end">▼ Breakout ${ds[r.i_e]||''} · open gap ${bqN(r.gap,1)}% = ${bqN(r.gapa,2)} ADR</text>`}
+    else g+=`<text x="${W-P-2}" y="12" fill="#f2c14e" font-size="10" text-anchor="end">Next open: Pending</text>`}
+  g+=`<text x="4" y="${H-4}" fill="#8a909a" font-size="10">${ds[i0]||''}</text><text x="${W-P}" y="${H-4}" fill="#8a909a" font-size="10" text-anchor="end">${ds[L-1]||''}</text></svg>`;
+  host.innerHTML=g+`<div style="display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;font-size:11px" class="mut"><span><span style="color:#e0a43a">━</span> SMA10 <span style="color:#4d8fe8">━</span> SMA20 ${an?'· <span style="color:#5fd38d">┅</span> prior move · blue = base · amber = quiet window':''}</span><label style="display:flex;gap:4px;align-items:center"><input type="checkbox" data-bqan ${an?'checked':''}> Annotations</label></div>`;
+  host.querySelector('[data-bqan]').onchange=ev=>{BQAN=ev.target.checked;LS.set('bq_ann',BQAN);bqChart(t)}}
+/* ---- add the panel to the stock scorecard; stocks without an Edge Score get the panel alone ---- */
+const _bqCard=eCard;eCard=function(t){const s=S[t];if(!s||!s._e)return bqOpen(t);_bqCard(t);const box=document.querySelector('#eov .ebox');if(!box)return;
+  const w=el('div',{},bqPanel(t));const kids=box.children;(kids.length>1?kids[1]:box.firstChild).after(w);bqChart(t)};
+function bqOpen(t){const s=S[t];if(!s)return toast('No data for '+t);let ov=$('#eov');if(!ov){ov=el('div',{className:'eov',id:'eov'});document.body.append(ov);ov.onclick=e=>{if(e.target===ov)ov.remove()}}
+  ov.innerHTML=`<div class="ebox"><div style="display:flex;justify-content:space-between;gap:8px"><div><b style="font-size:20px">${t}</b> <span class="mut">${esc5(s.name||'')}</span><div class="mut" style="font-size:12px">${esc5(s.industry||'')} · $${s.price?.toFixed(2)} · RS ${s.RS}</div></div><button class="chip" id="bqx">✕</button></div>${bqPanel(t)}</div>`;
+  $('#bqx').onclick=()=>ov.remove();bqChart(t)}
+/* ---- screener page ---- */
+var BQF=Object.assign({pm:0,base:0,sma:0,ord:0,quiet:0,gap:0,mkt:0,minB:0,minQ:0,types:'apply',sort:'count'},LS.get('bq_f',{}));
+(function(){const g=document.querySelector('#pg-more .mgrid');if(!g)return;const b=el('button',{className:'mbtn'},'Breakout Quality<small>7 study criteria · screener</small>');b.onclick=()=>openPg('bq');g.prepend(b)})();
+page('bq','Breakout Quality');
+RENDER.bq=()=>{const b=$('#bq-body'),cr=[['pm','Prior Move ≥ '+BQS.pm+'%'],['base','Base ≥ '+(BQS.base/5)+' wk'],['sma','Above SMA10'],['ord','Orderly Advance'],['quiet','Quiet Last Month'],['gap','No Large Gap'],['mkt','Market Not Extended']];
+  const q=D10.mk;
+  b.innerHTML=`<p class="note" style="margin:4px 0"><b>Hot Stock. Cool Setup.</b> Filters use the 7 traits that were more common among Qullamaggie breakouts that reached ≥ 5R than among stopped-out trades. Counts are not win probabilities. Close ${esc5(D10.asof)}. QQQ ${D10.win.quiet}-session change: ${q.next==null?'N/A':q.next.toFixed(1)+'%'} (next-session entries).</p>
+   <div class="bqf">${cr.map(([k,n])=>`<label><input type="checkbox" data-bqf="${k}" ${BQF[k]?'checked':''}> ${n}</label>`).join('')}</div>
+   <div class="ctl" style="margin:6px 0;flex-wrap:wrap">Basic ≥ <select id="bqmb">${[0,1,2,3].map(v=>`<option ${v==BQF.minB?'selected':''}>${v}</option>`).join('')}</select> /3 · Quality ≥ <select id="bqmq">${[0,1,2,3,4].map(v=>`<option ${v==BQF.minQ?'selected':''}>${v}</option>`).join('')}</select> /4
+    <select id="bqty"><option value="apply" ${BQF.types==='apply'?'selected':''}>Breakout setups (Classic, HTF, Post-EP)</option><option value="all" ${BQF.types==='all'?'selected':''}>All liquid stocks (other types = reference)</option>${Object.entries(BQ_TY).filter(([k])=>k).map(([k,v])=>`<option value="${k}" ${BQF.types===k?'selected':''}>${v}</option>`).join('')}</select>
+    Sort <select id="bqso">${[['count','Criteria passed'],['RS','RS'],['theme','Theme RS'],['mom','Momentum'],['liq','Dollar volume'],['edge','Edge Score']].map(([k,v])=>`<option value="${k}" ${BQF.sort===k?'selected':''}>${v}</option>`).join('')}</select></div>
+   <div id="bqt"></div>
+   <details class="mut" style="font-size:12px;margin-top:8px"><summary>Thresholds (saved on this device)</summary><div class="ctl" style="margin:6px 0;flex-wrap:wrap">
+    Prior move % <input class="num" id="bs-pm" type="number" value="${BQS.pm}" style="width:56px"> Base sessions <input class="num" id="bs-base" type="number" value="${BQS.base}" style="width:48px"> Quiet ADR <input class="num" id="bs-quiet" type="number" step="0.1" value="${BQS.quiet}" style="width:52px"> Orderly % <input class="num" id="bs-ord" type="number" value="${BQS.ord}" style="width:52px"> Gap ADR <input class="num" id="bs-gap" type="number" step="0.1" value="${BQS.gap}" style="width:52px"> QQQ % <input class="num" id="bs-mkt" type="number" step="0.5" value="${BQS.mkt}" style="width:52px">
+    <button class="chip" id="bs-save">Save</button><button class="chip" id="bs-def">Study defaults</button></div>Windows (server side): base high ${D10.win.base} sessions · prior move ${D10.win.pm} sessions · ADR ${D10.win.adr} · quiet/market ${D10.win.quiet}. Implementation Proxy, not the study's published formula.</details>`;
+  const save=()=>LS.set('bq_f',BQF);
+  b.querySelectorAll('[data-bqf]').forEach(c=>c.onchange=()=>{BQF[c.dataset.bqf]=c.checked?1:0;save();draw()});
+  $('#bqmb').onchange=e=>{BQF.minB=+e.target.value;save();draw()};$('#bqmq').onchange=e=>{BQF.minQ=+e.target.value;save();draw()};
+  $('#bqty').onchange=e=>{BQF.types=e.target.value;save();draw()};$('#bqso').onchange=e=>{BQF.sort=e.target.value;save();draw()};
+  $('#bs-save').onclick=()=>{['pm','base','quiet','ord','gap','mkt'].forEach(k=>{const v=parseFloat($('#bs-'+k).value);if(isFinite(v))BQS[k]=v});LS.set('bq_set',BQS);toast('Thresholds saved on this device');RENDER.bq()};
+  $('#bs-def').onclick=()=>{BQS=Object.assign({},BQ_DEF);LS.set('bq_set',BQS);toast('Study defaults');RENDER.bq()};
+  function draw(){const t0=performance.now();let rows=Object.keys(D10.s).map(t=>[S[t],bqEval(t)]).filter(([s,e])=>s&&e);
+    if(BQF.types==='apply')rows=rows.filter(([,e])=>e.apply);else if(BQF.types!=='all')rows=rows.filter(([,e])=>e.ty===BQF.types);
+    rows=rows.filter(([,e])=>{const m={};[...e.basic,...e.qual].forEach(x=>m[x.k]=x.s);
+      return cr.every(([k])=>!BQF[k]||m[k]==='PASS')&&e.cb.p>=BQF.minB&&e.cq.p>=BQF.minQ});
+    const key={count:([s,e])=>e.cb.p+e.cq.p+(s.RS||0)/1000,RS:([s])=>s.RS??-1,theme:([s])=>s.theme_rs??-1,mom:([s])=>s.momentum??-1,liq:([s])=>s.avg_dollar_vol_M??-1,edge:([s])=>s._e&&s._e.score!=null?s._e.score:-1}[BQF.sort];
+    rows.sort((a,b)=>key(b)-key(a));const n=rows.length;rows=rows.slice(0,100);
+    const dot=e=>[...e.basic,...e.qual].map(x=>`<span title="${esc5(x.n)}: ${x.s}" style="display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:1px;background:${{PASS:'#34c27a',FAIL:'#e5534b',NA:'#555b66',PENDING:'#e0a43a'}[x.s]}"></span>`).join('');
+    $('#bqt').innerHTML=`<div class="mut" style="font-size:11px;margin:4px 0">${n} stocks${n>100?' · showing 100':''} · squares = Prior · Base · SMA10 | Market · Quiet · Orderly · Gap (green pass, red fail, grey N/A, amber pending) · ${(performance.now()-t0).toFixed(0)} ms</div>
+     <div class="tw"><table style="width:100%;font-size:12px"><tr><th style="text-align:left">Stock</th><th>Type</th><th>A</th><th>B</th><th style="text-align:left">Criteria</th><th>RS</th><th>Theme</th><th>Mom</th><th>$Vol M</th></tr>
+     ${rows.map(([s,e])=>`<tr data-bqo="${s.ticker}" style="cursor:pointer"><td style="text-align:left"><b>${s.ticker}</b> ${typeof eTag==='function'?eTag(s):''}</td><td style="font-size:10px">${BQ_TY[e.ty].replace('No setup detected','–')}</td><td${e.apply?'':' class="mut"'}>${e.cb.p}/3</td><td${e.apply?'':' class="mut"'}>${e.cq.p}/4</td><td style="text-align:left;white-space:nowrap">${dot(e)}</td><td>${s.RS??'–'}</td><td>${s.theme_rs??'–'}</td><td>${s.momentum??'–'}</td><td>${s.avg_dollar_vol_M!=null?Math.round(s.avg_dollar_vol_M):'–'}</td></tr>`).join('')}</table></div>
+     <p class="note">Tap a row for the full panel and annotated chart. Grey counts = setup type where the breakout criteria are reference only. Liquidity filter: price ≥ $5 and ≥ $5M average daily dollar volume.</p>`;
+    $('#bqt').querySelectorAll('[data-bqo]').forEach(tr=>tr.onclick=ev=>{if(ev.target.closest('button,a'))return;eCard(tr.dataset.bqo)})}
+  draw()};
+"""
+
+
+# ---- Breakout Quality windows (Implementation Proxy; thresholds are applied in the page and can be changed there)
+BQ_BASE_LOOK = 60      # sessions searched for the base high (pivot)
+BQ_PM_LOOK = 63        # sessions before the base high searched for the start (lowest low) of the prior move
+BQ_ADR_N = 20          # ADR window
+BQ_QUIET_N = 20        # quiet-month / market-extension window
+
+
+def _bq_class(r, ep_idx, earn_idx):
+    """Setup type from existing scanner fields. Order matters: the first match wins."""
+    ago = r.get("ep_ago")
+    if ago == ago and ago is not None and ago <= 1:
+        if ep_idx is not None and earn_idx is not None and 0 <= ep_idx - earn_idx <= 1 and bool(r.get("ep_gap")):
+            return "PEG"
+        return "EP"
+    if (ago == ago and ago is not None and 2 <= ago <= 20 and r.get("ep_state") in ("Running", "Holding")
+            and (bool(r.get("breakout_today")) or bool(r.get("near_breakout")))):
+        return "PEB"
+    if bool(r.get("htf")):
+        return "HTF"
+    if bool(r.get("breakout_today")) or bool(r.get("near_breakout")):
+        return "CB"
+    adr, dh = r.get("adr20"), r.get("d_hi20")
+    e10, e20 = r.get("d_ema10"), r.get("d_ema20")
+    if (adr and adr == adr and bool(r.get("above50")) and (r.get("power_move") or 0) >= 25 and dh == dh and dh is not None
+            and dh <= -1.5 * adr and ((e10 == e10 and e10 is not None and abs(e10) <= adr) or (e20 == e20 and e20 is not None and abs(e20) <= adr))):
+        return "MP"
+    return ""
+
+
+def breakout_quality_data(df, o, h, l, c):
+    idx = c.index
+    N = len(idx)
+    px0 = N - PX_DAYS if N > PX_DAYS else 0          # chart files hold the last PX_DAYS sessions
+    pos = {d.strftime("%Y-%m-%d"): i for i, d in enumerate(idx)}
+    q = c["QQQ"].values if "QQQ" in c else None
+
+    def qqq20(p):
+        if q is None or p - BQ_QUIET_N < 0 or q[p] != q[p] or q[p - BQ_QUIET_N] != q[p - BQ_QUIET_N]:
+            return None
+        return round(float((q[p] / q[p - BQ_QUIET_N] - 1) * 100), 2)
+
+    mk = {"next": qqq20(N - 1), "today": qqq20(N - 2)}
+    rnd = lambda x, d=2: None if x is None or x != x else round(float(x), d)
+    out = {}
+    liq = df[(df.avg_dollar_vol_M >= 5) & (df.price >= 5)]
+    for r in liq.to_dict("records"):
+        t = r["ticker"]
+        if t not in c:
+            continue
+        O, H, L, C = o[t].values, h[t].values, l[t].values, c[t].values
+        today = bool(r.get("breakout_today"))
+        E = N - 1 if today else N            # entry session (N = next session, not yet traded)
+        p = E - 1                            # last session known before the entry session opens
+        if p < BQ_BASE_LOOK + BQ_PM_LOOK or C[p] != C[p]:
+            continue
+        a = (H[p - BQ_ADR_N + 1:p + 1] / L[p - BQ_ADR_N + 1:p + 1] - 1) * 100
+        adr = float(np.nanmean(a)) if np.isfinite(a).sum() >= BQ_ADR_N - 2 else None
+        cl10 = C[p - 9:p + 1]
+        sma10 = float(cl10.mean()) if np.isfinite(cl10).all() else None
+        hw = H[p - BQ_BASE_LOOK + 1:p + 1]
+        if not np.isfinite(hw).any():
+            continue
+        hi = float(np.nanmax(hw))
+        b0 = p - BQ_BASE_LOOK + 1 + int(np.where(hw == hi)[0][-1])     # last session at the base high
+        base_n = p - b0
+        base_lo = float(np.nanmin(L[b0:p + 1]))
+        lw = L[b0 - BQ_PM_LOOK:b0]
+        s = None
+        if np.isfinite(lw).any():
+            s = b0 - BQ_PM_LOOK + int(np.nanargmin(lw))
+        pm = orderly = None
+        if s is not None:
+            lo = float(L[s])
+            pm = (hi / lo - 1) * 100
+            span = b0 - s
+            if span >= 5 and hi > lo and C[b0 - int(np.ceil(span / 5))] == C[b0 - int(np.ceil(span / 5))]:
+                k = int(np.ceil(span / 5))
+                orderly = (hi - float(C[b0 - k])) / (hi - lo) * 100
+        ret20 = (C[p] / C[p - BQ_QUIET_N] - 1) * 100 if C[p - BQ_QUIET_N] == C[p - BQ_QUIET_N] else None
+        if today:
+            gap = (O[E] / C[p] - 1) * 100 if O[E] == O[E] else None
+            entry = max(float(O[E]), hi) if O[E] == O[E] else hi
+        else:
+            gap, entry = None, hi
+        dist = None
+        if sma10 and adr:
+            dist = (entry / sma10 - 1) * 100 / adr
+        ep_idx = N - 1 - int(r["ep_ago"]) if r.get("ep_ago") == r.get("ep_ago") and r.get("ep_ago") is not None else None
+        le = r.get("last_earn")
+        earn_idx = pos.get(le) if isinstance(le, str) else None
+        if earn_idx is None and isinstance(le, str):            # report on a non-trading day -> next session
+            nxt = [i for d, i in pos.items() if d > le]
+            earn_idx = min(nxt) if nxt else None
+        cls = _bq_class(r, ep_idx, earn_idx)
+        ci = lambda i: None if i is None or i - px0 < 0 else int(i - px0)
+        out[t] = [1 if today else 0, cls, rnd(adr), rnd(hi, 4), rnd(entry, 4), rnd(sma10, 4), rnd(dist),
+                  int(base_n), rnd((1 - base_lo / hi) * 100 if hi else None, 1), rnd(pm, 1), rnd(orderly, 1),
+                  rnd(ret20), rnd(ret20 / adr if ret20 is not None and adr else None),
+                  rnd(gap), rnd(gap / adr if gap is not None and adr else None),
+                  ci(s), ci(b0), ci(p), ci(E if today else None), ci(p - BQ_QUIET_N),
+                  None if earn_idx is None else idx[earn_idx].strftime("%Y-%m-%d")]
+    return {"asof": idx[-1].strftime("%Y-%m-%d"), "mk": mk,
+            "win": {"base": BQ_BASE_LOOK, "pm": BQ_PM_LOOK, "adr": BQ_ADR_N, "quiet": BQ_QUIET_N}, "s": out}
+
+
+_v10_build = build
+
+
+def build(u, o, h, l, c, v, themes, demo):
+    df, gdf, path = _v10_build(u, o, h, l, c, v, themes, demo)
+    try:
+        D10 = breakout_quality_data(df, o, h, l, c)
+        with open(path, encoding="utf-8") as fh:
+            html = fh.read()
+        if "function eCard" in html and "async function pfPx" in html:
+            k = html.rfind("</script></body>")
+            html = html[:k] + "var D10=" + json.dumps(D10, separators=(",", ":")) + ";" + V10_JS + html[k:]
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(html)
+            print(f"v10 Breakout Quality: {len(D10['s'])} stocks · QQQ 20d {D10['mk']}")
+        else:
+            print("v10 Breakout Quality skipped: Edge Score or price-file layer not present")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print("v10 Breakout Quality failed (rest of the app is fine):", repr(e))
+    return df, gdf, path
+
+
+# ================================================================== run
+if __name__ == "__main__":
+    main()
+    write_app_files()
