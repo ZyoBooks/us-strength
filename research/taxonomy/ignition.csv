@@ -17,3 +17,20 @@ date,node,cnt,mask,rs,rk,members,tax_ver
 2026-12-03,gics/industrials/trading-companies-distributors,4.0,23.0,59.0,51.0,AIT CNM DNOW DXPE FAST FERG MSM REZI URI WCC WSO,2026-12-04.2
 2026-12-03,gics/information-technology/communications-equipment,4.0,39.0,64.0,42.0,ANET ARLO CIEN CSCO DGII EXTR FFIV HLIT IDCC LITE MSI NTCT VIAV VSAT,2026-12-04.2
 2026-12-03,gics/real-estate/other-specialized-reits,4.0,51.0,48.0,72.0,EPR FCPT GLPI IRM LAMR OUT SAFE,2026-12-04.2
+2026-12-04,security,4.0,29.0,89.0,1.0,CRWD S ZS NTSK NET PANW FTNT CHKP CSCO TENB QLYS RPD VRNS RBRK CVLT ESTC DDOG OKTA SAIL AUID IDN YOU MITK OSPN RSKD FICO ACIW JKHY QTWO ALKT AKAM FFIV FSLY ARQQ BTQ QNC LAES WKEY WQEY RMBS LSCC BAH CACI SAIC LDOS PSN AXON MSI EVLV ALLE,2026-12-04.2
+2026-12-04,security/security-platforms/network-firewalls,5.0,61.0,89.0,7.0,PANW FTNT CHKP CSCO,2026-12-04.2
+2026-12-04,security/government-defense-cyber-services,4.0,53.0,79.0,4.0,BAH CACI SAIC LDOS PSN,2026-12-04.2
+2026-12-04,robotics/robots-automation-systems/industrial-automation,4.0,53.0,40.0,18.0,ROK ZBRA TER,2026-12-04.2
+2026-12-04,defense/defense-electronics-ew,4.0,23.0,50.0,14.0,MRCY LHX DRS HEI TDY,2026-12-04.2
+2026-12-04,healthcare/ai-in-healthcare,4.0,53.0,78.0,6.0,RXRX SDGR ABSI TEM,2026-12-04.2
+2026-12-04,gics/communication-services/movies-entertainment,5.0,55.0,78.0,13.0,CNK DIS LYV MSGK NFLX SKYD SPHR TKO WMG,2026-12-04.2
+2026-12-04,gics/consumer-discretionary/specialized-consumer-services,4.0,51.0,39.0,99.0,ADT BFAM DASH FTDR HRB MATW SCI,2026-12-04.2
+2026-12-04,gics/health-care/health-care-services,4.0,53.0,84.0,7.0,ADUS ALHC AMN BTSG CHE CI CON CRVL CVS DGX DVA HIMS LFST LH MD NEO PGNY PRVA RDNT SDGR SHC VCYT,2026-12-04.2
+2026-12-04,gics/health-care/life-sciences-tools-services,4.0,53.0,89.0,3.0,A AVTR AZTA BIO CRL DHR ILMN IQV MEDP MTD TECH TMO WAT,2026-12-04.2
+2026-12-04,gics/health-care/managed-health-care,4.0,53.0,75.0,18.0,CNC ELV HQY HUM MOH UNH,2026-12-04.2
+2026-12-04,gics/industrials/diversified-support-services,4.0,51.0,63.0,44.0,AMTM CACI CPRT CTAS CXW KBR LDOS LQDT OPLN RBA SAIC UNF VSTS,2026-12-04.2
+2026-12-04,gics/information-technology/systems-software,4.0,29.0,82.0,10.0,ATEN CRWD CVLT FTNT GEN MSFT NABL NOW NTNX PANW PATH PRGS QLYS TWLO,2026-12-04.2
+2026-12-04,gics/materials/diversified-chemicals,4.0,53.0,43.0,89.0,ASH CBT CC,2026-12-04.2
+2026-12-04,gics/real-estate/multi-family-residential-reits,5.0,61.0,40.0,96.0,CPT CSR ESS IRT MAA NXRT UDR VMRK,2026-12-04.2
+2026-12-04,gics/real-estate/single-family-residential-reits,4.0,60.0,47.0,80.0,AMH ELS INVH MRP SUI,2026-12-04.2
+2026-12-04,gics/real-estate/telecom-tower-reits,4.0,53.0,55.0,62.0,AMT CCI SBAC,2026-12-04.2
